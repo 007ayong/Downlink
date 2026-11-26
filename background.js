@@ -8,7 +8,9 @@ try {
     'lib/i18n.js',
     'lib/background-shared.js',
     'lib/background-downloaders.js',
-    'lib/background-media.js'
+    'lib/background-media.js',
+    'lib/motrix-client.js',
+    'lib/background-motrix.js'
   );
 } catch {}
 
@@ -808,6 +810,7 @@ function buildConnectionFailureText(label) {
 
 function shouldConfirmBeforeSend() {
   return (
+    config.downloaderType === 'motrix' ||
     (config.downloaderType === 'aria2' && !config.aria2Silent) ||
     (config.downloaderType === 'gopeed' && !config.gopeedSilent)
   );
@@ -1820,6 +1823,15 @@ function broadcastUpdate(mediaTabId) {
   broadcastUpdateTimer = setTimeout(flushBroadcastUpdate, BROADCAST_UPDATE_DELAY_MS);
 }
 
+globalThis.DownlinkMotrix = globalThis.BackgroundMotrix?.createBridge({
+  onUpdate: (incoming) => {
+    for (const task of incoming) {
+      if (tasks[task.gid]?.provider === 'motrix') tasks[task.gid] = { ...tasks[task.gid], ...task };
+    }
+    broadcastUpdate();
+  },
+});
+
 const downloaderClients = downloaders.createClients({
   getConfig: () => config,
   notify,
@@ -2080,6 +2092,7 @@ const mediaManager = mediaModule.createMediaManager({
 async function pollTasks() {
   await configReady;
   if (!Object.keys(tasks).length) return;
+  if (Object.values(tasks).some(task => task.provider === 'motrix')) void globalThis.DownlinkMotrix?.refresh().catch(() => {});
   let gopeedTasksById = null;
   if (Object.values(tasks).some((task) => task?.provider === 'gopeed')) {
     try {
@@ -2475,6 +2488,7 @@ chrome.downloads.onCreated.addListener(async (item) => {
 });
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (String(msg?.type || '').startsWith('MOTRIX_')) return;
   (async () => {
     await configReady;
 
@@ -2758,14 +2772,26 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         sendResponse({ ok: true });
         break;
       case 'PAUSE_TASK':
+        if (tasks[msg.gid]?.provider === 'motrix') {
+          sendResponse({ ok: false });
+          break;
+        }
         if (tasks[msg.gid]?.provider === 'aria2' || !tasks[msg.gid]?.provider) await aria2Call('pause', [msg.gid]).catch(() => {});
         sendResponse({ ok: true });
         break;
       case 'RESUME_TASK':
+        if (tasks[msg.gid]?.provider === 'motrix') {
+          sendResponse({ ok: false });
+          break;
+        }
         if (tasks[msg.gid]?.provider === 'aria2' || !tasks[msg.gid]?.provider) await aria2Call('unpause', [msg.gid]).catch(() => {});
         sendResponse({ ok: true });
         break;
       case 'REMOVE_TASK':
+        if (tasks[msg.gid]?.provider === 'motrix') {
+          sendResponse({ ok: false });
+          break;
+        }
         if (tasks[msg.gid]?.provider === 'aria2' || !tasks[msg.gid]?.provider) {
           await aria2Call('remove', [msg.gid]).catch(() => {});
           await aria2Call('removeDownloadResult', [msg.gid]).catch(() => {});
@@ -2778,6 +2804,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         break;
       case 'TEST_CONNECTION':
         const testConfig = getEffectiveConfig(msg.config);
+        if (testConfig.downloaderType === 'motrix') {
+          sendResponse(await globalThis.DownlinkMotrix.test());
+          break;
+        }
         if (testConfig.downloaderType === 'abdownload') {
           try {
             const endpoint = buildExternalEndpoint(testConfig, '/queues');

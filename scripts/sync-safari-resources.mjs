@@ -44,6 +44,8 @@ export const SHARED_FILES = Object.freeze([
   'lib/background-media.js',
   'lib/config-defaults.js',
   'lib/aria2-rpc.js',
+  'lib/motrix-client.js',
+  'lib/background-motrix.js',
   'lib/downloader-picker.js',
   'lib/i18n.js',
   'lib/popup-ui.js',

@@ -1836,6 +1836,38 @@ body:has(#panel-settings.active) .host-service-notice { display: none; }
   font-weight: 500;
 }
 .safari-download-allowlist-row > summary::marker { color: var(--text-3); }
+    #motrixPairSettings { display: grid; gap: 10px; min-width: 0; }
+    #motrixPairSettings p { margin: 0; }
+    #motrixPairTitle { margin: 0; font: inherit; font-weight: 600; }
+    .motrix-extension-id { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: center; }
+    #copyMotrixExtensionId { display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 0; background: transparent; color: inherit; opacity: .65; cursor: pointer; }
+    #copyMotrixExtensionId:hover, #copyMotrixExtensionId:focus-visible { opacity: 1; }
+    #copyMotrixExtensionId:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+    #motrixExtensionId { display: block; padding: 6px 8px; background: var(--bg3); border-radius: 6px; user-select: all; overflow-wrap: anywhere; }
+    .motrix-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .motrix-actions .btn { padding-inline: 12px; }
+    .motrix-code-input { position: relative; }
+    #motrixPairCode { width: 100%; min-width: 0; padding-inline-end: 36px; }
+    #motrixCancel { position: absolute; inset-inline-end: 3px; top: 50%; transform: translateY(-50%); display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 0; background: transparent; color: inherit; opacity: .65; cursor: pointer; }
+    #motrixCancel:hover, #motrixCancel:focus-visible { opacity: 1; }
+    #motrixCancel:focus-visible { outline: 2px solid var(--accent); }
+    #motrixPairFeedback { display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 32px; }
+    #motrixPairFeedback[data-state="success"] { animation: motrix-feedback-out .25s ease 2s both; }
+    #motrixPairFeedback svg { width: 16px; height: 16px; flex: none; }
+    #motrixPairFeedback[data-state="verifying"] { color: var(--text-3); }
+    #motrixPairFeedback[data-state="verifying"] svg { display: none; }
+    #motrixPairFeedback[data-state="success"] svg { color: #21854a; animation: motrix-check-in .28s ease-out both; }
+    @keyframes motrix-check-in {
+      from { opacity: 0; transform: scale(.65); }
+      to { opacity: 1; transform: scale(1); }
+    }
+    @keyframes motrix-feedback-out { to { opacity: 0; } }
+    @media (prefers-reduced-motion: reduce) {
+      #motrixPairFeedback[data-state="success"],
+      #motrixPairFeedback[data-state="success"] svg { animation: none; }
+    }
+    #motrixCodeForm:not([hidden]) { display: grid; gap: 8px; }
+    #motrixPairSettings [hidden], #motrixPairError:empty { display: none; }
 </style>
 </head>
 <body>
@@ -1993,6 +2025,7 @@ body:has(#panel-settings.active) .host-service-notice { display: none; }
       <!-- 原生 select 保留为值载体，供表单读取与自动化/测试使用 -->
       <select class="settings-input wide downloader-picker__native" id="cfgDownloaderType" tabindex="-1" aria-hidden="true">
         <option value="aria2">Aria2 RPC</option>
+        <option value="motrix">Motrix</option>
         <option value="motrixnext">Rayburst</option>
         <option value="gopeed">Gopeed</option>
         <option value="abdownload">AB DM</option>
@@ -2020,6 +2053,48 @@ body:has(#panel-settings.active) .host-service-notice { display: none; }
 
   <div class="settings-group">
     <div class="settings-group-title" data-i18n="settingsConnectionGroup">连接信息</div>
+    <div class="settings-row col motrix-only settings-hidden">
+      <div id="motrixPairSettings">
+        <h3 id="motrixPairTitle">Motrix</h3>
+        <p class="settings-sub" data-i18n="motrixTrustHelp">在 Motrix 的「设置 → 集成 → 浏览器扩展 → 可信扩展」中添加此 Downlink 扩展 ID。</p>
+        <div class="motrix-extension-id">
+          <code id="motrixExtensionId"></code>
+          <button type="button" id="copyMotrixExtensionId" aria-label="复制扩展 ID" title="复制扩展 ID" data-i18n-aria-label="copyMotrixExtensionId" data-i18n-title="copyMotrixExtensionId">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>
+          </button>
+        </div>
+        <div class="downloader-picker" id="motrixInstancePicker" hidden>
+          <button type="button" class="downloader-picker__control" id="motrixInstanceButton" aria-haspopup="listbox" aria-expanded="false" aria-labelledby="motrixInstanceLabel">
+            <span class="downloader-picker__label" id="motrixInstanceLabel"></span>
+            <span class="downloader-picker__caret" aria-hidden="true"></span>
+          </button>
+          <div class="downloader-picker__menu" id="motrixInstanceMenu" role="listbox" aria-label="Motrix" hidden></div>
+        </div>
+        <select id="motrixInstances" class="downloader-picker__native" tabindex="-1" aria-hidden="true" hidden></select>
+        <div class="motrix-actions">
+          <button type="button" class="btn btn-ghost" id="motrixDiscover" data-i18n="motrixDiscover">发现 Motrix</button>
+          <button type="button" class="btn btn-ghost" id="motrixPair" data-i18n="motrixPair">开始配对</button>
+        </div>
+        <form id="motrixCodeForm" hidden>
+          <label for="motrixPairCode" data-i18n="motrixCode">输入 Motrix 显示的配对码</label>
+          <div class="motrix-code-input">
+            <input id="motrixPairCode" class="settings-input" autocomplete="off" spellcheck="false" placeholder="XXXX-XXXX">
+            <button type="button" id="motrixCancel" aria-label="取消配对" title="取消配对" data-i18n-aria-label="motrixCancel" data-i18n-title="motrixCancel">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="m4 4 8 8m0-8-8 8"/></svg>
+            </button>
+          </div>
+        </form>
+        <div id="motrixPairFeedback" role="status" hidden>
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 8 3 3 7-7"/></svg>
+          <span id="motrixPairFeedbackText"></span>
+        </div>
+        <p id="motrixPairError" role="alert"></p>
+      </div>
+    </div>
+    <div class="settings-row col settings-test-row motrix-only settings-hidden">
+      <div class="conn-result" id="connResultMotrix" role="status"></div>
+      <button type="button" class="btn btn-ghost settings-test-button" id="testMotrixBtn" data-i18n="connectionTest">连接测试</button>
+    </div>
     <section class="aria2-profile-card aria2-only" aria-label="Aria2 连接配置">
       <div class="aria2-profile-header">
         <div class="aria2-profile-heading">

@@ -15,6 +15,13 @@
     "safari:sync": "node scripts/sync-safari-resources.mjs",
     "safari:check": "node scripts/sync-safari-resources.mjs --check",
     "safari:build": "npm run safari:check && xcodebuild -project safari/Downlink/Downlink.xcodeproj -scheme Downlink -configuration Release -destination 'generic/platform=macOS' -derivedDataPath dist/safari/DerivedData -allowProvisioningUpdates LM_FILTER_WARNINGS=YES build",
-    "safari:pkg": "npm run safari:build && node scripts/package-safari-pkg.mjs"
+    "safari:pkg": "npm run safari:build && node scripts/package-safari-pkg.mjs",
+    "build:motrix": "node scripts/build-motrix.mjs"
+  },
+  "devDependencies": {
+    "@noble/curves": "^2.0.1",
+    "@noble/hashes": "^2.0.1",
+    "esbuild": "^0.27.0",
+    "zod": "^4.1.12"
   }
 }

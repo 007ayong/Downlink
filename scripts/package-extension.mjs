@@ -121,6 +121,8 @@ function manifestForTarget(baseManifest, buildTarget) {
         'lib/background-shared.js',
         'lib/background-downloaders.js',
         'lib/background-media.js',
+        'lib/motrix-client.js',
+        'lib/background-motrix.js',
         'background.js',
       ],
     },

@@ -581,6 +581,8 @@ function createTaskCard(task, { name, stateKey, pct, showProgress, eta, canViewI
     card.appendChild(progress);
   }
 
+  if (task.provider === 'motrix') return card;
+
   const actions = document.createElement('div');
   actions.className = 'task-actions';
   if (canViewInGopeed) actions.appendChild(createTaskButton(popupAppT('gopeedView', undefined, 'Gopeed中查看'), 'gopeed-view'));
@@ -1123,6 +1125,7 @@ function getConnectionCheckSignature(cfg = currentConfig) {
       cfg.gopeedToken || '',
     ].join('|');
   }
+  if (cfg.downloaderType === 'motrix') return 'motrix';
   if (cfg.downloaderType === 'neatdm') return 'neatdm';
   return '';
 }
@@ -1172,6 +1175,7 @@ function updateSettingsVisibility(type = currentConfig.downloaderType) {
   });
   document.querySelectorAll('.aria2-save-locations-config').forEach((el) => el.classList.toggle('settings-hidden', !showAria2SaveLocations));
   document.querySelectorAll('.launcher-only').forEach((el) => el.classList.toggle('settings-hidden', !isAbDownload));
+  document.querySelectorAll('.motrix-only').forEach((el) => el.classList.toggle('settings-hidden', type !== 'motrix'));
   document.querySelectorAll('.motrixnext-only').forEach((el) => el.classList.toggle('settings-hidden', !isMotrixNext));
   document.querySelectorAll('.gopeed-only').forEach((el) => el.classList.toggle('settings-hidden', !isGopeed));
   document.querySelectorAll('.neatdm-only').forEach((el) => el.classList.toggle('settings-hidden', !isNeatdm));
@@ -2379,13 +2383,17 @@ document.getElementById('mergeRayburstMediaBtn').addEventListener('click', async
   });
 });
 
-document.getElementById('openAria2TasksBtn').addEventListener('click', () => {
-  const url = chrome.runtime.getURL('aria2-tasks.html');
+function openDownloaderTaskPage(page) {
+  const url = chrome.runtime.getURL(page);
   chrome.tabs.create({ url }, () => {
     if (chrome.runtime.lastError) {
       showToast(chrome.runtime.lastError.message || popupAppT('openFailed', [popupAppT('openAria2Tasks', undefined, '任务管理')], `打开失败：${popupAppT('openAria2Tasks', undefined, '任务管理')}`));
     }
   });
+}
+
+document.getElementById('openAria2TasksBtn').addEventListener('click', () => {
+  openDownloaderTaskPage('aria2-tasks.html');
 });
 
 document.getElementById('addSiteToMediaBlacklistBtn').addEventListener('click', (event) => {
@@ -2519,3 +2527,145 @@ function initializeHostServiceStatus() {
 }
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', initializeHostServiceStatus, { once: true });
 else initializeHostServiceStatus();
+
+function initializeMotrixPairSettings() {
+  const get = id => document.getElementById(id);
+  if (!get('motrixPairSettings')) return;
+  const send = (type, params = {}) => new Promise((resolve, reject) => {
+    chrome.runtime.sendMessage({ type, ...params }, result => {
+      const error = chrome.runtime.lastError?.message || result?.error;
+      if (!result?.ok) reject(new Error(error || 'Motrix request failed'));
+      else resolve(result);
+    });
+  });
+  get('motrixExtensionId').textContent = chrome.runtime.id || '';
+  let busy = false;
+  let refreshing = false;
+  let submittedCode = false;
+  let pairFeedbackTimer;
+  function showPairFeedback(state = '') {
+    const feedback = get('motrixPairFeedback');
+    if (feedback.dataset.state === state) return;
+    clearTimeout(pairFeedbackTimer);
+    if (state === 'success') {
+      pairFeedbackTimer = setTimeout(() => {
+        submittedCode = false;
+        showPairFeedback();
+      }, 2250);
+    }
+    feedback.dataset.state = state;
+    feedback.hidden = !state;
+    get('motrixPairFeedbackText').textContent = state === 'success'
+      ? popupAppT('motrixPairSucceeded', undefined, '配对成功')
+      : state === 'verifying' ? popupAppT('motrixPairVerifying', undefined, '正在验证配对码…') : '';
+  }
+  function render(result) {
+    get('motrixExtensionId').textContent = result.extensionId || chrome.runtime.id || '';
+    const instances = get('motrixInstances');
+    const selected = instances.value;
+    const candidates = result.candidates || [];
+    get('motrixInstancePicker').hidden = !candidates.length;
+    const candidateKey = JSON.stringify(candidates);
+    if (instances.dataset.candidates !== candidateKey) {
+      instances.dataset.candidates = candidateKey;
+      instances.replaceChildren(...candidates.map(({ port, appVersion }) => {
+        const option = document.createElement('option');
+        option.value = String(port);
+        option.textContent = `Motrix ${appVersion} · ${port}`;
+        return option;
+      }));
+      if (candidates.some(({ port }) => String(port) === selected)) instances.value = selected;
+      globalThis.syncMotrixInstancePicker?.();
+    }
+    const pairing = !['connected', 'disconnected'].includes(result.state);
+    get('motrixPair').disabled = pairing || result.state === 'connected' || !candidates.length;
+    get('motrixDiscover').disabled = pairing;
+    get('testMotrixBtn').disabled = pairing;
+    get('motrixCodeForm').hidden = !result.needsCode;
+    if (result.needsCode || result.state === 'disconnected') submittedCode = false;
+    showPairFeedback(submittedCode ? (result.state === 'connected' ? 'success' : 'verifying') : '');
+    if (!result.needsCode) get('motrixPairCode').value = '';
+    if (result.error) get('motrixPairError').textContent = result.error;
+  }
+  const report = error => { get('motrixPairError').textContent = error.message; };
+  async function refresh() {
+    if (busy || refreshing || document.hidden || currentConfig.downloaderType !== 'motrix') return;
+    refreshing = true;
+    try {
+      const result = await send('MOTRIX_STATUS');
+      if (!busy) render(result);
+    } catch (error) { report(error); }
+    finally { refreshing = false; }
+  }
+  async function run(action) {
+    if (busy) return;
+    busy = true;
+    get('motrixPairError').textContent = '';
+    try { await action(); } catch (error) { report(error); }
+    finally { busy = false; }
+    void refresh();
+  }
+  get('copyMotrixExtensionId').addEventListener('click', async () => {
+    const id = get('motrixExtensionId').textContent;
+    const copied = id && await copyText(id);
+    showToast(copied
+      ? popupAppT('motrixExtensionIdCopied', undefined, '已复制扩展 ID')
+      : popupAppT('copyFailed', undefined, '复制失败'));
+  });
+  get('testMotrixBtn').addEventListener('click', () => run(async () => {
+    const cfg = { ...getTestConnectionConfig(), downloaderType: 'motrix' };
+    const result = get('connResultMotrix');
+    result.className = 'conn-result';
+    result.style.display = 'block';
+    result.textContent = popupAppT('downloaderConnecting', ['Motrix'], 'Motrix 连接中…');
+    updateHeaderStatusDisplay({ cfg, state: 'checking' });
+    try {
+      const { stat } = await send('TEST_CONNECTION', { config: cfg });
+      result.className = 'conn-result ok';
+      result.textContent = popupAppT('motrixConnected', undefined, '已连接');
+      updateHeaderStatusDisplay({ cfg, state: 'online', stat });
+    } catch (error) {
+      result.className = 'conn-result fail';
+      result.textContent = error.message || getConnectionFailureMessage('Motrix');
+      updateHeaderStatusDisplay({ cfg, state: 'offline' });
+    }
+  }));
+  get('motrixDiscover').addEventListener('click', () => run(async () => {
+    const result = await send('MOTRIX_DISCOVER');
+    render(result);
+    if (!result.candidates.length) {
+      get('motrixPairError').textContent = popupAppT('motrixNotFound', undefined, '未发现本机 Motrix，请启动 Motrix 并开启浏览器扩展集成。');
+    }
+  }));
+  get('motrixPair').addEventListener('click', () => run(async () => {
+    render(await send('MOTRIX_PAIR', { port: Number(get('motrixInstances').value) }));
+  }));
+  const codeInput = get('motrixPairCode');
+  function submitPairingCode() {
+    const code = codeInput.value.replace(/[\s\u2010-\u2015-]/g, '').toUpperCase();
+    if (!/^[0-9A-TV-Z]{8}$/.test(code) || busy) return;
+    void run(async () => {
+      await send('MOTRIX_CODE', { code });
+      submittedCode = true;
+      codeInput.value = '';
+      get('motrixCodeForm').hidden = true;
+      showPairFeedback('verifying');
+    });
+  }
+  codeInput.addEventListener('input', event => {
+    if (!event.isComposing) submitPairingCode();
+  });
+  codeInput.addEventListener('compositionend', submitPairingCode);
+  get('motrixCodeForm').addEventListener('submit', event => {
+    event.preventDefault();
+    submitPairingCode();
+  });
+  get('motrixCancel').addEventListener('click', () => run(async () => {
+    await send('MOTRIX_DISCONNECT');
+    codeInput.value = '';
+  }));
+  void refresh();
+  const interval = setInterval(refresh, 1000);
+  window.addEventListener?.('pagehide', () => clearInterval(interval), { once: true });
+}
+initializeMotrixPairSettings();

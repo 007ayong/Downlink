@@ -82,9 +82,15 @@ Firefox：
 2. 点击“临时载入附加组件”
 3. 选择 `dist/firefox/manifest.json`
 
+## Motrix 2 独立接入
+
+在设置中选择 **Motrix**，直接在设置页配对。启动 Motrix，在「设置 → 集成 → 浏览器扩展 → 可信扩展」中添加页面显示的 Downlink 扩展 ID，然后点击「发现 Motrix」「开始配对」，输入 Motrix 显示的配对码。端口自动发现，不使用 Aria2 RPC 的端口或密钥。
+
+配对凭据仅保存在当前扩展的本地存储中。支持 HTTP/HTTPS 和磁力链接，Downlink 通过 MDXP 显示已提交任务的进度，任务管理请在 Motrix 中操作。此入口目前支持 Chrome、Edge、Firefox 的本机 Motrix 2；Safari 配对需要额外原生引导集成，当前尚未接入。旧版 Motrix 1 可继续通过 Aria2 RPC 使用。
+
 ## 构建
 
-构建需要 Node.js 20+ 和 `zip` 命令行工具；项目没有第三方 npm 依赖，无需执行 `npm install`。
+构建需要 Node.js 20+ 和 `zip` 命令行工具；仓库包含已构建的 Motrix 协议模块，直接打包无需安装依赖。修改 `src/motrix-client.ts` 或官方协议源码后，使用 Node.js 20.19+ 执行 `npm ci` 和 `npm run build:motrix`，再运行 `npm run safari:sync`。
 
 ### 打包命令
 

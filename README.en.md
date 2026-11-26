@@ -82,9 +82,15 @@ Firefox:
 2. Click "Load Temporary Add-on"
 3. Select `dist/firefox/manifest.json`
 
+## Dedicated Motrix 2 integration
+
+Select **Motrix** in settings and pair directly in settings. Start Motrix, add the displayed Downlink extension ID under Settings → Integration → Browser extensions → Trusted extensions, then find Motrix, start pairing, and enter the code displayed by Motrix. The bridge port is discovered automatically; Aria2 RPC credentials are not used.
+
+Credentials stay in extension-local storage. Downlink uses MDXP to submit HTTP/HTTPS and magnet downloads and show their progress. Manage tasks in Motrix. Currently supported for local Motrix 2 on Chrome, Edge and Firefox. Safari pairing requires additional native bootstrap integration and is not available yet. Motrix 1 can still use the Aria2 RPC adapter.
+
 ## Building
 
-Building requires Node.js 20+ and the `zip` command-line tool. The project has no third-party npm dependencies, so `npm install` is not required.
+Building requires Node.js 20+ and the `zip` command-line tool. The prebuilt Motrix protocol module is included, so packaging needs no dependency installation. After changing `src/motrix-client.ts` or the vendored protocol sources, use Node.js 20.19+ to run `npm ci`, `npm run build:motrix`, then `npm run safari:sync`.
 
 ### Packaging
 
