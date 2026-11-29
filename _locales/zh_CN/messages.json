@@ -23,12 +23,6 @@
   "commandToggleAutoCapture": {
     "message": "开启/关闭自动拦截"
   },
-  "menuDownloadLink": {
-    "message": "用当前下载器下载链接"
-  },
-  "menuDownloadPage": {
-    "message": "用当前下载器下载当前页面"
-  },
   "mediaResolutionUnavailable": {
     "message": "无法识别分辨率"
   }

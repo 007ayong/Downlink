@@ -23,12 +23,6 @@
   "commandToggleAutoCapture": {
     "message": "Toggle automatic interception"
   },
-  "menuDownloadLink": {
-    "message": "Download link with current downloader"
-  },
-  "menuDownloadPage": {
-    "message": "Download current page with current downloader"
-  },
   "mediaResolutionUnavailable": {
     "message": "Resolution unavailable"
   }

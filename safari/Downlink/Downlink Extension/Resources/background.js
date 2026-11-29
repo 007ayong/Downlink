@@ -1276,8 +1276,12 @@ async function saveConfigAndSync(nextConfig) {
     storedConfig = { ...nextConfig, mediaSniffing: true };
   }
   await saveStoredConfig(storedConfig);
+  const previousConfig = config;
   config = normalizeConfig({ ...config, ...nextConfig });
   applyLocaleFromConfig(config);
+  if (previousConfig.downloaderType !== config.downloaderType || previousConfig.language !== config.language) {
+    refreshContextMenus();
+  }
   const autoCaptureChanged = previousAutoCapture !== config.autoCapture;
   if (autoCaptureChanged || 'captureExtensions' in nextConfig || 'captureExtensionOverrides' in nextConfig || 'safariDownloadAllowlist' in nextConfig) {
     await installSafariDownloadRedirectRules();
@@ -1391,28 +1395,17 @@ function queueAutoCaptureToggle() {
 function refreshContextMenus() {
   const refreshVersion = ++contextMenuRefreshVersion;
 
-  // Safari can mojibake non-ASCII source literals while bridging dynamic menu
-  // titles to AppKit. Keep the source bytes ASCII for the Chinese menu path.
-  const isEnglish = i18n.getLocale?.() === 'en';
-  const linkTitle = isEnglish
-    ? t('menuDownloadLink', undefined, 'Download link with current downloader')
-    : '\u7528\u5f53\u524d\u4e0b\u8f7d\u5668\u4e0b\u8f7d\u94fe\u63a5';
-  const pageTitle = isEnglish
-    ? t('menuDownloadPage', undefined, 'Download current page with current downloader')
-    : '\u7528\u5f53\u524d\u4e0b\u8f7d\u5668\u4e0b\u8f7d\u5f53\u524d\u9875\u9762';
-
-  function safeCreateContextMenu(item) {
-    chrome.contextMenus.create(item, () => {
-      // Avoid noisy duplicate-id errors when multiple refreshes overlap.
-      void chrome.runtime.lastError;
-    });
-  }
-
   chrome.contextMenus.removeAll(() => {
     void chrome.runtime.lastError;
     if (refreshVersion !== contextMenuRefreshVersion) return;
-    safeCreateContextMenu({ id: 'send-to-aria2', title: linkTitle, contexts: ['link'] });
-    safeCreateContextMenu({ id: 'send-page-to-aria2', title: pageTitle, contexts: ['page'] });
+    const label = getDownloaderLabel(config.downloaderType, {});
+    // Keep the Chinese menu literal ASCII-escaped for Safari's AppKit bridge.
+    const title = i18n.getLocale?.() === 'en'
+      ? t('sendToDownloader', [label], `Download with ${label}`)
+      : `\u4f7f\u7528 ${label} \u4e0b\u8f7d`;
+    chrome.contextMenus.create({ id: 'send-to-aria2', title, contexts: ['link'] }, () => {
+      void chrome.runtime.lastError;
+    });
   });
 }
 
@@ -2457,13 +2450,13 @@ const configReady = new Promise((resolve) => {
   loadStoredConfigCallback((stored) => {
     config = normalizeConfig({ ...DEFAULT_CONFIG, ...stored });
     applyLocaleFromConfig(config);
-    refreshContextMenus();
     resolve(config);
     syncMediaSniffingStateForActiveTabs().then(() => {
       broadcastUpdate();
     }).catch(() => {});
   });
 });
+configReady.then(refreshContextMenus);
 
 configReady.then(() => {
   startSafariLocalBridgeKeepalive();
@@ -2626,7 +2619,7 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
   }
   config = normalizeConfig(config);
   applyLocaleFromConfig(config);
-  if (changes.language) refreshContextMenus();
+  if (changes.language || changes.downloaderType) refreshContextMenus();
   const autoCaptureChanged = changes.autoCapture && previousAutoCapture !== config.autoCapture;
   const mediaSniffingEnabledChanged = changes.autoCapture && previousMediaSniffingEnabled !== isMediaSniffingEnabled(config);
   if (autoCaptureChanged || changes.captureExtensions || changes.captureExtensionOverrides || changes.safariDownloadAllowlist || changes.safariDownloadRuleOverrides) {
@@ -4018,7 +4011,6 @@ chrome.commands?.onCommand?.addListener((command) => {
 });
 
 chrome.runtime.onInstalled.addListener(() => {
-  refreshContextMenus();
   configReady
     .then(() => refreshAria2TrackersFromSubscriptions({ force: false }))
     .catch(() => {});
@@ -4026,9 +4018,9 @@ chrome.runtime.onInstalled.addListener(() => {
 
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   await configReady;
-  const url = info.linkUrl || tab?.url;
-  if (!url) return;
-  if (info.menuItemId === 'send-to-aria2' && isLanrarVerificationDownloadUrl(url)) {
+  if (info.menuItemId !== 'send-to-aria2' || !info.linkUrl) return;
+  const url = info.linkUrl;
+  if (isLanrarVerificationDownloadUrl(url)) {
     writeProbeLog('context menu opening verification download page', {
       url,
       sourceTabId: tab?.id,

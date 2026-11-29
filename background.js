@@ -679,8 +679,12 @@ async function saveConfigAndSync(nextConfig) {
     }
   }
   await saveStoredConfig(storedConfig);
+  const previousConfig = config;
   config = normalizeConfig({ ...config, ...nextConfig });
   applyLocaleFromConfig(config);
+  if (previousConfig.downloaderType !== config.downloaderType || previousConfig.language !== config.language) {
+    refreshContextMenus();
+  }
   if (
     previousAutoCapture !== config.autoCapture ||
     previousMediaSniffingEnabled !== isMediaSniffingEnabled(config) ||
@@ -790,18 +794,14 @@ function queueAutoCaptureToggle() {
 function refreshContextMenus() {
   const refreshVersion = ++contextMenuRefreshVersion;
 
-  function safeCreateContextMenu(item) {
-    chrome.contextMenus.create(item, () => {
-      // Avoid noisy duplicate-id errors when multiple refreshes overlap.
-      void chrome.runtime.lastError;
-    });
-  }
-
   chrome.contextMenus.removeAll(() => {
     void chrome.runtime.lastError;
     if (refreshVersion !== contextMenuRefreshVersion) return;
-    safeCreateContextMenu({ id: 'send-to-aria2', title: t('menuDownloadLink', undefined, '用当前下载器下载链接'), contexts: ['link'] });
-    safeCreateContextMenu({ id: 'send-page-to-aria2', title: t('menuDownloadPage', undefined, '用当前下载器下载当前页面'), contexts: ['page'] });
+    const label = getDownloaderLabel(config.downloaderType, {});
+    const title = t('sendToDownloader', [label], `使用 ${label} 下载`);
+    chrome.contextMenus.create({ id: 'send-to-aria2', title, contexts: ['link'] }, () => {
+      void chrome.runtime.lastError;
+    });
   });
 }
 
@@ -1683,13 +1683,13 @@ const configReady = new Promise((resolve) => {
   loadStoredConfigCallback((stored) => {
     config = normalizeConfig({ ...DEFAULT_CONFIG, ...stored });
     applyLocaleFromConfig(config);
-    refreshContextMenus();
     resolve(config);
     syncMediaSniffingStateForActiveTabs().then(() => {
       broadcastUpdate();
     }).catch(() => {});
   });
 });
+configReady.then(refreshContextMenus);
 
 let syncConfigChangesQueue = Promise.resolve();
 chrome.storage.onChanged.addListener((changes, areaName) => {
@@ -1718,7 +1718,7 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
   for (const key in changes) config[key] = changes[key].newValue;
   config = normalizeConfig(config);
   applyLocaleFromConfig(config);
-  if (changes.language) refreshContextMenus();
+  if (changes.language || changes.downloaderType) refreshContextMenus();
   const autoCaptureChanged = changes.autoCapture && previousAutoCapture !== config.autoCapture;
   const mediaSniffingEnabledChanged = changes.autoCapture && previousMediaSniffingEnabled !== isMediaSniffingEnabled(config);
   if (autoCaptureChanged || mediaSniffingEnabledChanged || changes.mediaSniffingBlacklist || changes.mediaSniffingBlacklistOverrides || changes.mediaSniffing) {
@@ -2937,7 +2937,6 @@ chrome.commands?.onCommand?.addListener((command) => {
 });
 
 chrome.runtime.onInstalled.addListener(() => {
-  refreshContextMenus();
   configReady
     .then(() => refreshAria2TrackersFromSubscriptions({ force: false }))
     .catch(() => {});
@@ -2945,8 +2944,8 @@ chrome.runtime.onInstalled.addListener(() => {
 
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   await configReady;
-  const url = info.linkUrl || tab?.url;
-  if (!url) return;
+  if (info.menuItemId !== 'send-to-aria2' || !info.linkUrl) return;
+  const url = info.linkUrl;
   const reqHeaders = requestHeadersCache.get(url)?.headers || {};
   const taskInfo = {
     url,

@@ -193,10 +193,15 @@ function createChromeStub(storedConfig = {}) {
       },
     },
     contextMenus: {
+      items: new Map(),
       removeAll(callback) {
+        this.items.clear();
         callback?.();
       },
-      create() {},
+      create(item, callback) {
+        this.items.set(item.id, item);
+        callback?.();
+      },
       onClicked: {
         addListener(callback) {
           listeners.contextMenusOnClicked = callback;
@@ -5659,6 +5664,29 @@ test('pending confirmation send failure does not open a new task surface', async
   const nextState = await invokeBackgroundMessage(background, { type: 'GET_STATE' });
   assert.equal(Object.values(nextState.pending || {}).length, 1);
   assert.equal(nextState.uiAlert?.message, '与 Aria2 连接失败，检查 Aria2 是否正在运行');
+});
+
+test('context menu shows the selected downloader only on links and refreshes on settings changes', async () => {
+  const background = loadBackgroundRuntime({ downloaderType: 'motrix', language: 'zh-CN' });
+  const { items } = background.chrome.contextMenus;
+  await invokeBackgroundMessage(background, { type: 'GET_STATE' });
+
+  assert.equal(items.size, 1);
+  assert.equal(items.get('send-to-aria2').title, '使用 Motrix 下载');
+  assert.equal(Array.from(items.get('send-to-aria2').contexts).join(','), 'link');
+
+  await invokeBackgroundMessage(background, { type: 'SAVE_CONFIG', config: { downloaderType: 'gopeed' } });
+  assert.equal(items.get('send-to-aria2').title, '使用 Gopeed 下载');
+
+  background.chrome._listeners.storageOnChanged({
+    language: { newValue: 'en' },
+    downloaderType: { newValue: 'aria2' },
+  }, 'local');
+  assert.equal(items.get('send-to-aria2').title, 'Download with Aria2');
+
+  await invokeContextMenuClick(background, { menuItemId: 'send-page-to-aria2' }, { url: 'https://example.com/page' });
+  const state = await invokeBackgroundMessage(background, { type: 'GET_STATE' });
+  assert.equal(Object.keys(state.pending).length, 0);
 });
 
 test('context menu sends to NeatDM directly without confirmation', async () => {
