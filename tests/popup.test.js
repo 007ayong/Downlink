@@ -1782,6 +1782,7 @@ test('aria2 test connection sends the current form config', () => {
     motrixNextSecret: '',
     gopeedApi: 'http://127.0.0.1:9999',
     gopeedToken: '',
+    motrixSilent: false,
     gopeedSilent: false,
     externalLauncherName: 'AB DM',
     externalLauncherHost: 'localhost',
@@ -1839,6 +1840,7 @@ test('AB DM test connection sends the current form config', () => {
     motrixNextSecret: '',
     gopeedApi: 'http://127.0.0.1:9999',
     gopeedToken: '',
+    motrixSilent: false,
     gopeedSilent: false,
     externalLauncherName: 'AB DM',
     externalLauncherHost: 'localhost',
@@ -2054,6 +2056,7 @@ test('settings controller collects every visible config field from the form', ()
     motrixNextSecret: 'motrix-secret',
     gopeedApi: 'http://127.0.0.1:9999',
     gopeedToken: '',
+    motrixSilent: false,
     gopeedSilent: true,
     externalLauncherName: 'AB DM',
     externalLauncherHost: 'localhost',
@@ -2377,6 +2380,7 @@ test('all editable settings fields trigger autosave on change', async () => {
   assert.equal((await applyChange('cfgMotrixNextPort', '16888')).config.motrixNextPort, '16888');
   assert.equal((await applyChange('cfgMotrixNextSecret', 'motrix-secret')).config.motrixNextSecret, 'motrix-secret');
   assert.equal((await applyChange('cfgGopeedSilent', true, 'checked')).config.gopeedSilent, true);
+  assert.equal((await applyChange('cfgMotrixSilent', true, 'checked')).config.motrixSilent, true);
   assert.equal((await applyChange('cfgLauncherPort', '17000')).config.externalLauncherPort, '17000');
   assert.equal((await applyChange('cfgExts', 'zip,mp4')).config.captureExtensions, 'zip,mp4');
   assert.equal((await applyChange('cfgSmallDownloadThresholdMb', '2')).config.smallDownloadThresholdBytes, 2 * 1024 * 1024);

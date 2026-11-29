@@ -581,10 +581,13 @@ function createTaskCard(task, { name, stateKey, pct, showProgress, eta, canViewI
     card.appendChild(progress);
   }
 
-  if (task.provider === 'motrix') return card;
-
   const actions = document.createElement('div');
   actions.className = 'task-actions';
+  if (task.provider === 'motrix') {
+    actions.appendChild(createTaskButton(popupAppT('motrixView', undefined, '在 Motrix 中显示'), 'motrix-view'));
+    card.appendChild(actions);
+    return card;
+  }
   if (canViewInGopeed) actions.appendChild(createTaskButton(popupAppT('gopeedView', undefined, 'Gopeed中查看'), 'gopeed-view'));
   // 只有 Aria2 任务支持扩展侧暂停/继续，Gopeed 等其他下载器不显示这两个按钮。
   const canPause = !task.provider || task.provider === 'aria2';
@@ -1190,7 +1193,7 @@ function updateSettingsVisibility(type = currentConfig.downloaderType) {
     el.classList.toggle('settings-hidden', !isSafariPopupRuntime());
   });
   document.querySelectorAll('.downloader-config-group').forEach((el) => {
-    el.classList.toggle('settings-hidden', !(isAria2 || isAbDownload || isGopeed));
+    el.classList.toggle('settings-hidden', !(isAria2 || isAbDownload || isGopeed || (type === 'motrix' && !isSafari)));
   });
 }
 
@@ -1343,16 +1346,18 @@ function renderTasks(tasks, pending) {
       if (icon) icon.addEventListener('error', handleTaskIconError);
       card.querySelectorAll('[data-action]').forEach((btn) => {
         btn.addEventListener('click', () => {
-          if (btn.dataset.action === 'gopeed-view') {
+          if (['gopeed-view', 'motrix-view'].includes(btn.dataset.action)) {
+            const isMotrix = btn.dataset.action === 'motrix-view';
+            const fallback = isMotrix ? popupAppT('cannotLaunchMotrix', undefined, '无法唤起 Motrix') : popupAppT('cannotLaunchGopeed', undefined, '无法唤起 Gopeed');
             btn.disabled = true;
             const originalText = btn.textContent;
             btn.textContent = popupAppT('opening', undefined, '打开中…');
-            chrome.runtime.sendMessage({ type: 'OPEN_GOPEED_VIEW' }, (res) => {
+            chrome.runtime.sendMessage({ type: isMotrix ? 'OPEN_MOTRIX_VIEW' : 'OPEN_GOPEED_VIEW' }, (res) => {
               if (!res?.ok) {
                 showToast(popupAppT(
                   'openFailed',
-                  [res?.error || popupAppT('cannotLaunchGopeed', undefined, '无法唤起 Gopeed')],
-                  `打开失败：${res?.error || '无法唤起 Gopeed'}`
+                  [res?.error || fallback],
+                  `打开失败：${res?.error || fallback}`
                 ));
               }
               setTimeout(() => {

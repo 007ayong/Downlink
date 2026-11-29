@@ -1,12 +1,16 @@
 (function initGopeedOpenPage() {
   const AUTO_CLOSE_DELAY_MS = 800;
-  const AUTO_CLOSE_STORAGE_KEY = 'gopeedBridgeAutoClose';
-  const deepLink = 'gopeed://';
+  const isMotrix = new URLSearchParams(window.location.search).get('app') === 'motrix';
+  const appName = isMotrix ? 'Motrix' : 'Gopeed';
+  const AUTO_CLOSE_STORAGE_KEY = isMotrix ? 'motrixBridgeAutoClose' : 'gopeedBridgeAutoClose';
+  const deepLink = isMotrix ? 'motrix://downloads/all' : 'gopeed://';
+  document.title = appName;
+  document.getElementById('appName').textContent = appName;
 
   const isZh = (navigator.language || '').toLowerCase().includes('zh');
   const text = isZh
     ? {
-      title: '正在唤起 Gopeed',
+      title: `正在唤起 ${appName}`,
       desc: '如果浏览器弹出“打开外部应用”提示，请勾选“始终允许”并确认。',
       targetLabel: '目标协议：',
       launch: '再次唤起',
@@ -15,7 +19,7 @@
       hint: '若未自动唤起，可点击“再次唤起”。默认不会自动关闭。',
     }
     : {
-      title: 'Launching Gopeed',
+      title: `Launching ${appName}`,
       desc: 'If the browser asks to open an external app, allow it and enable always allow.',
       targetLabel: 'Target protocol:',
       launch: 'Try again',
@@ -49,16 +53,9 @@
   if (autoCloseLabelEl) autoCloseLabelEl.textContent = text.autoCloseLabel;
   if (hintEl) hintEl.textContent = text.hint;
 
-  if (chrome?.storage?.sync?.get) {
-    chrome.storage.sync.get({ [AUTO_CLOSE_STORAGE_KEY]: false }, (stored) => {
-      autoCloseEnabled = !!stored?.[AUTO_CLOSE_STORAGE_KEY];
-      if (autoCloseCheckbox) autoCloseCheckbox.checked = autoCloseEnabled;
-    });
-  }
-
   autoCloseCheckbox?.addEventListener('change', () => {
     autoCloseEnabled = !!autoCloseCheckbox.checked;
-    if (chrome?.storage?.sync?.set) {
+    if (globalThis.chrome?.storage?.sync?.set) {
       chrome.storage.sync.set({ [AUTO_CLOSE_STORAGE_KEY]: autoCloseEnabled });
     }
   });
@@ -85,8 +82,33 @@
     });
   }
 
-  launchBtn?.addEventListener('click', launch);
+  let manuallyLaunched = false;
+  launchBtn?.addEventListener('click', () => {
+    manuallyLaunched = true;
+    launch();
+  });
   closeBtn?.addEventListener('click', () => window.close());
 
-  setTimeout(launch, 80);
+  function scheduleLaunch() {
+    setTimeout(() => {
+      if (!manuallyLaunched) launch();
+    }, 80);
+  }
+
+  const storage = globalThis.chrome?.storage?.sync;
+  if (!storage?.get) {
+    scheduleLaunch();
+    return;
+  }
+  try {
+    storage.get({ [AUTO_CLOSE_STORAGE_KEY]: false }, (stored) => {
+      if (!chrome.runtime?.lastError) {
+        autoCloseEnabled = !!stored?.[AUTO_CLOSE_STORAGE_KEY];
+        if (autoCloseCheckbox) autoCloseCheckbox.checked = autoCloseEnabled;
+      }
+      scheduleLaunch();
+    });
+  } catch {
+    scheduleLaunch();
+  }
 })();

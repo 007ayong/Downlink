@@ -38,6 +38,7 @@ const DEFAULT_CONFIG = {
   motrixNextSecret: '',
   gopeedApi: 'http://127.0.0.1:9999',
   gopeedToken: '',
+  motrixSilent: false,
   gopeedSilent: false,
   externalLauncherName: 'AB DM',
   externalLauncherHost: 'localhost',
@@ -810,7 +811,7 @@ function buildConnectionFailureText(label) {
 
 function shouldConfirmBeforeSend() {
   return (
-    config.downloaderType === 'motrix' ||
+    (config.downloaderType === 'motrix' && !config.motrixSilent) ||
     (config.downloaderType === 'aria2' && !config.aria2Silent) ||
     (config.downloaderType === 'gopeed' && !config.gopeedSilent)
   );
@@ -1746,10 +1747,11 @@ function buildGopeedBridgeUrl() {
   return chrome.runtime.getURL('gopeed-open.html');
 }
 
-async function openGopeedView() {
-  const deepLink = buildGopeedDeepLink();
+async function openGopeedView(provider = 'gopeed') {
+  const isMotrix = provider === 'motrix';
+  const deepLink = isMotrix ? 'motrix://downloads/all' : buildGopeedDeepLink();
   try {
-    const bridgeUrl = buildGopeedBridgeUrl();
+    const bridgeUrl = isMotrix ? chrome.runtime.getURL('gopeed-open.html?app=motrix') : buildGopeedBridgeUrl();
     await chrome.tabs.create({ url: bridgeUrl });
     return { ok: true, url: bridgeUrl, target: deepLink, mode: 'bridge' };
   } catch (error) {
@@ -1757,8 +1759,8 @@ async function openGopeedView() {
       await chrome.tabs.create({ url: deepLink });
       return { ok: true, url: deepLink, target: deepLink, mode: 'direct-fallback' };
     } catch (fallbackError) {
-      const errorMessage = fallbackError?.message || error?.message || t('cannotLaunchGopeed', undefined, '无法唤起 Gopeed');
-      notify(t('gopeedOpenFailed', undefined, 'Gopeed 打开失败'), errorMessage);
+      const errorMessage = fallbackError?.message || error?.message || (isMotrix ? t('cannotLaunchMotrix', undefined, '无法唤起 Motrix') : t('cannotLaunchGopeed', undefined, '无法唤起 Gopeed'));
+      notify(isMotrix ? t('cannotLaunchMotrix', undefined, '无法唤起 Motrix') : t('gopeedOpenFailed', undefined, 'Gopeed 打开失败'), errorMessage);
       return { ok: false, error: errorMessage };
     }
   }
@@ -2863,6 +2865,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           sendResponse({ ok: true, ...result });
         }
         break;
+      case 'OPEN_MOTRIX_VIEW':
+        sendResponse(await openGopeedView('motrix'));
+        break;
       case 'OPEN_GOPEED_VIEW':
         sendResponse(await openGopeedView());
         break;
@@ -2953,11 +2958,9 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     sourceWindowId: tab?.windowId,
     addedAt: Date.now(),
   };
-  if (config.downloaderType === 'aria2' || config.downloaderType === 'gopeed') {
-    if (shouldConfirmBeforeSend()) {
-      await enqueuePendingDownload(taskInfo);
-      return;
-    }
+  if (shouldConfirmBeforeSend()) {
+    await enqueuePendingDownload(taskInfo);
+    return;
   }
   await sendTask(taskInfo, {}, { openPopupOnFailure: true });
 });
