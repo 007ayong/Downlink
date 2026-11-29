@@ -6,7 +6,7 @@
   const DEFAULT_LOGO = global.PopupUI?.DEFAULT_HEADER_LOGO || 'icons/icon48.png';
   const DOWNLOADER_ICONS = {
     aria2: DEFAULT_LOGO,
-    motrix: 'assets/provider-icons/motrixnext.png',
+    motrix: 'assets/provider-icons/motrix.png',
     motrixnext: 'assets/provider-icons/rayburst.png',
     gopeed: 'assets/provider-icons/gopeed.png',
     abdownload: 'assets/provider-icons/abdownload.png',
@@ -24,6 +24,7 @@
       iconId = null,
       icons = null,
       defaultIcon = DEFAULT_LOGO,
+      includeOption = () => true,
     } = config || {};
 
     let pickerRoot = null;
@@ -119,7 +120,7 @@
 
     function sync(value) {
       if (!nativeSelect) return;
-      const values = Array.from(nativeSelect.options).map((option) => option.value);
+      const values = Array.from(nativeSelect.options).filter(includeOption).map((option) => option.value);
       if (values.length !== optionElements.length || values.some((value, index) => value !== optionElements[index]?.dataset.value)) {
         closeMenu();
         buildOptions();
@@ -203,7 +204,7 @@
     }
 
     function buildOptions() {
-      const options = Array.from(nativeSelect.options || []);
+      const options = Array.from(nativeSelect.options || []).filter(includeOption);
       menuEl.replaceChildren?.();
       optionElements = options.map((option, index) => {
         const item = document.createElement('button');
@@ -297,6 +298,7 @@
     labelId: 'downloaderPickerLabel',
     menuId: 'downloaderPickerMenu',
     icons: DOWNLOADER_ICONS,
+    includeOption: (option) => option.value !== 'motrix' || !String(global.chrome?.runtime?.getURL?.('') || '').startsWith('safari-web-extension://'),
   });
   global.syncDownloaderPicker = (value) => downloaderPicker?.sync(value);
 

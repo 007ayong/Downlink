@@ -92,7 +92,7 @@ Content-Type: application/json
 
 | 配置字段 | 默认值 | 说明 |
 | --- | --- | --- |
-| `downloaderType` | `motrixnext` | 选择 MotrixNext 适配器 |
+| `downloaderType` | `motrixnext` | 选择 Rayburst 适配器 |
 | `motrixNextPort` | `29110` | Rayburst 本机 HTTP API 端口 |
 | `motrixNextSecret` | 空 | Rayburst 扩展 API 密钥，可不填 |
 
@@ -499,7 +499,7 @@ Content-Disposition: attachment; filename="file.zip"
 | 下载器 | 自动捕获普通下载 | 是否进入确认面板 | 媒体任务行为 |
 | --- | --- | --- | --- |
 | Aria2 | 支持 | 默认进入；开启 `aria2Silent` 后直接发送 | 发送到 Aria2，可带文件名和请求头 |
-| MotrixNext | 支持 | 不进入，直接发送 | 直接 `POST /add` |
+| Rayburst | 支持 | 不进入，直接发送 | 直接 `POST /add` |
 | Gopeed | 支持 | 默认进入；开启 `gopeedSilent` 后直接发送 | 直接发送到 Gopeed，补齐媒体请求头 |
 | AB DM | 支持 | 不进入扩展确认面板；普通任务按模式选择端点 | 媒体任务固定 `/start-headless-download` |
 | NeatDM | 支持 | 不进入扩展确认面板，直接发送 WebSocket 消息 | 根据资源类型推断 `media` 或 `hls` |

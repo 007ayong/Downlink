@@ -1175,7 +1175,9 @@ function updateSettingsVisibility(type = currentConfig.downloaderType) {
   });
   document.querySelectorAll('.aria2-save-locations-config').forEach((el) => el.classList.toggle('settings-hidden', !showAria2SaveLocations));
   document.querySelectorAll('.launcher-only').forEach((el) => el.classList.toggle('settings-hidden', !isAbDownload));
-  document.querySelectorAll('.motrix-only').forEach((el) => el.classList.toggle('settings-hidden', type !== 'motrix'));
+  const isSafari = isSafariPopupRuntime();
+  document.querySelectorAll('.motrix-only').forEach((el) => el.classList.toggle('settings-hidden', type !== 'motrix' || isSafari));
+  document.getElementById('safariMotrixNotice')?.classList.toggle('settings-hidden', !isSafari || type !== 'motrix');
   document.querySelectorAll('.motrixnext-only').forEach((el) => el.classList.toggle('settings-hidden', !isMotrixNext));
   document.querySelectorAll('.gopeed-only').forEach((el) => el.classList.toggle('settings-hidden', !isGopeed));
   document.querySelectorAll('.neatdm-only').forEach((el) => el.classList.toggle('settings-hidden', !isNeatdm));
@@ -2668,4 +2670,13 @@ function initializeMotrixPairSettings() {
   const interval = setInterval(refresh, 1000);
   window.addEventListener?.('pagehide', () => clearInterval(interval), { once: true });
 }
-initializeMotrixPairSettings();
+if (isSafariPopupRuntime()) {
+  document.getElementById('safariMotrixSwitch')?.addEventListener('click', () => {
+    const picker = document.getElementById('cfgDownloaderType');
+    picker.value = 'aria2';
+    globalThis.syncDownloaderPicker?.('aria2');
+    picker.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+} else {
+  initializeMotrixPairSettings();
+}

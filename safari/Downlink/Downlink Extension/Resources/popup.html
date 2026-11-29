@@ -2053,6 +2053,10 @@ body:has(#panel-settings.active) .host-service-notice { display: none; }
 
   <div class="settings-group">
     <div class="settings-group-title" data-i18n="settingsConnectionGroup">连接信息</div>
+    <div class="settings-row col settings-hidden" id="safariMotrixNotice">
+      <p class="settings-sub" data-i18n="safariMotrixUnavailable">Safari 暂不支持 Motrix 配对。你可以通过 Aria2 RPC 发送下载。</p>
+      <button type="button" class="btn btn-ghost" id="safariMotrixSwitch" data-i18n="safariMotrixSwitch">切换到 Aria2 RPC</button>
+    </div>
     <div class="settings-row col motrix-only settings-hidden">
       <div id="motrixPairSettings">
         <h3 id="motrixPairTitle">Motrix</h3>
