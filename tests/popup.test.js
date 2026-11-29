@@ -519,6 +519,56 @@ test('header shows extension version for debug information', () => {
   assert.equal(popup.document.getElementById('extensionVersionValue').textContent, '9.8.7');
 });
 
+test('task card switches Aria2 pause and resume while keeping external downloader actions', () => {
+  const popup = loadPopupRuntime();
+  const taskList = popup.document.getElementById('taskList');
+  const task = {
+    gid: 'file',
+    filename: 'file.zip',
+    status: 'active',
+    completedLength: 1024,
+    totalLength: 4096,
+    downloadSpeed: 1024,
+  };
+
+  for (const [status, action, message] of [
+    ['active', 'pause', 'PAUSE_TASK'],
+    ['paused', 'resume', 'RESUME_TASK'],
+  ]) {
+    popup.renderTasks({ file: { ...task, provider: 'aria2', status } }, {});
+    const card = taskList.children[0];
+    assert.equal(card.className, 'task-card');
+    assert.equal(card.querySelector('.progress-fill').style.width, '25%');
+    assert.equal(card.querySelectorAll('.task-details').length, status === 'active' ? 1 : 0);
+    const buttons = card.querySelectorAll('[data-action]');
+    assert.deepEqual(Array.from(buttons, (button) => button.dataset.action), ['remove', action]);
+    buttons[1].click();
+    assert.equal(popup.chrome._sentMessages.at(-1).type, message);
+    assert.equal(popup.chrome._sentMessages.at(-1).gid, 'file');
+  }
+
+  popup.renderTasks({ file: { ...task, provider: 'motrix' } }, {});
+  const card = taskList.children[0];
+  assert.equal(card.className, 'task-card');
+  assert.deepEqual(Array.from(card.querySelectorAll('[data-action]'), (button) => button.dataset.action), ['motrix-view']);
+});
+
+test('active task metadata has placeholders before download stats arrive', () => {
+  const popup = loadPopupRuntime();
+  const taskList = popup.document.getElementById('taskList');
+  const task = { gid: 'file', filename: 'file.zip', provider: 'motrix', status: 'active' };
+
+  popup.renderTasks({ file: task }, {});
+  let meta = taskList.children[0].querySelector('.task-meta');
+  assert.equal(meta.querySelector('.task-size').textContent, '0 B / —');
+  assert.match(meta.querySelector('.task-details').textContent, /^— · .+ —$/);
+
+  popup.renderTasks({ file: { ...task, completedLength: 1024, totalLength: 4096, downloadSpeed: 1024 } }, {});
+  meta = taskList.children[0].querySelector('.task-meta');
+  assert.equal(meta.querySelector('.task-size').textContent, '1.0 KB / 4.0 KB');
+  assert.match(meta.querySelector('.task-details').textContent, /^1.0 KB\/s · .+ 3s$/);
+});
+
 test('pending confirmation filename edit survives state re-render', () => {
   const popup = loadPopupRuntime();
   const pending = {
@@ -1741,7 +1791,7 @@ test('task icon error handler falls back to default icon once', () => {
 test('AB DM display name is fixed', () => {
   const popup = loadPopupRuntime();
   assert.equal(popup.getDownloaderName({ downloaderType: 'abdownload', externalLauncherName: 'Custom Name' }), 'AB DM');
-  assert.equal(popup.getSendLabel({ downloaderType: 'abdownload', externalLauncherName: 'Custom Name' }), '发送到 AB DM');
+  assert.equal(popup.getSendLabel({ downloaderType: 'abdownload', externalLauncherName: 'Custom Name' }), '使用 AB DM 下载');
 });
 
 test('MotrixNext header logo uses packaged provider icon', () => {

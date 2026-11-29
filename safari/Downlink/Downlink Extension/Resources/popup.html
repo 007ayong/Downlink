@@ -185,15 +185,6 @@
       display: flex; align-items: center; gap: 5px;
       white-space: nowrap;
     }
-    .tab-icon {
-      width: 16px;
-      height: 16px;
-      display: block;
-      flex-shrink: 0;
-    }
-    .tab[data-tab="settings"] .tab-icon {
-      transform: translateY(1px);
-    }
     .tab:hover { color: var(--text-2); }
     .tab.active { color: var(--accent); border-bottom-color: var(--accent); }
     .tab.disabled {
@@ -671,15 +662,12 @@
       border-radius: var(--radius);
       padding: 11px 12px;
       margin-bottom: 7px;
-      box-shadow: var(--shadow);
     }
-    .task-card.active  { border-left: 3px solid var(--blue); }
-    .task-card.complete { border-left: 3px solid var(--green); }
-    .task-card.error   { border-left: 3px solid var(--red); }
-    .task-card.paused  { border-left: 3px solid var(--yellow); }
 
     .task-top {
-      display: flex; gap: 9px; align-items: flex-start;
+      display: flex;
+      gap: 9px;
+      align-items: center;
       margin-bottom: 8px;
     }
     .task-icon {
@@ -698,38 +686,42 @@
       display: block;
       object-fit: cover;
     }
-    .task-info { flex: 1; min-width: 0; }
     .task-name {
-      font-size: 12px; font-weight: 500;
-      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+      flex: 1;
+      min-width: 0;
+      font-size: 12px;
+      font-weight: 500;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
       color: var(--text);
     }
     .task-meta {
-      display: flex; gap: 8px;
+      display: flex;
+      justify-content: space-between;
+      gap: 8px;
       font-size: 10.5px;
       color: var(--text-3);
-      font-family: 'JetBrains Mono', monospace;
-      margin-top: 2px;
-      flex-wrap: wrap;
+      font-variant-numeric: tabular-nums;
+      margin-top: 6px;
     }
-    .state-pill {
-      font-size: 10px; font-weight: 500;
-      padding: 2px 8px;
-      border-radius: 20px;
+    .task-size { flex-shrink: 0; }
+    .task-details { text-align: right; overflow-wrap: anywhere; }
+    .task-state {
+      font-size: 10.5px;
+      font-weight: 500;
       flex-shrink: 0;
-      border: 1px solid;
+      white-space: nowrap;
+      color: var(--text-3);
     }
-    .state-active   { background: var(--blue-bg); color: var(--blue); border-color: var(--blue-bd); }
-    .state-complete { background: var(--green-bg); color: var(--green); border-color: var(--green-bd); }
-    .state-error    { background: var(--red-bg); color: var(--red); border-color: #fca5a5; }
-    .state-paused   { background: var(--yellow-bg); color: var(--yellow); border-color: #fcd34d; }
-    .state-waiting  { background: var(--bg3); color: var(--text-3); border-color: var(--border); }
+    .state-active   { color: var(--blue); }
+    .state-complete { color: var(--green); }
+    .state-error    { color: var(--red); }
+    .state-paused   { color: var(--yellow); }
 
-    /* Progress */
-    .task-progress { margin-bottom: 8px; }
     .progress-track {
-      height: 3px;
-      background: var(--bg3);
+      height: 4px;
+      background: var(--bg4);
       border-radius: 3px;
       overflow: hidden;
     }
@@ -742,16 +734,45 @@
     .progress-fill.error    { background: var(--red); }
     .progress-fill.paused   { background: var(--yellow); }
 
-    .progress-row {
-      display: flex; justify-content: space-between;
-      font-family: 'JetBrains Mono', monospace;
-      font-size: 10px; color: var(--text-3);
-      margin-top: 4px;
+    .task-actions {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: flex-end;
+      gap: 4px;
+      margin-top: 6px;
     }
-    .progress-pct { font-weight: 500; color: var(--text-2); }
+    .task-actions .task-btn {
+      flex: none;
+      min-height: 26px;
+      padding: 4px 7px;
+      border: 0;
+      background: transparent;
+    }
+    .task-actions .task-btn:hover:not(:disabled) { background: var(--bg3); }
+    .task-actions .task-btn:focus-visible { outline: 2px solid var(--accent); }
+    .task-actions .task-btn:disabled { opacity: .6; cursor: default; }
+    .task-actions .danger { color: var(--text-3); }
+    .task-actions [data-action="pause"],
+    .task-actions [data-action="resume"] {
+      min-width: 68px;
+      color: var(--text);
+    }
+    .task-actions [data-action="pause"]::before,
+    .task-actions [data-action="resume"]::before {
+      content: "";
+      width: 8px;
+      height: 10px;
+      margin-inline-end: 2px;
+    }
+    .task-actions [data-action="pause"]::before {
+      border-inline: 2px solid currentColor;
+    }
+    .task-actions [data-action="resume"]::before {
+      background: currentColor;
+      clip-path: polygon(0 0, 100% 50%, 0 100%, 0 0, 18% 28%, 18% 72%, 67% 50%, 18% 28%);
+    }
+    .task-actions [data-action$="-view"]::after { content: "↗" / ""; }
 
-    /* Task actions */
-    .task-actions { display: flex; gap: 5px; }
     .task-btn {
       flex: 1; padding: 5px 0;
       font-size: 11px;
@@ -1675,7 +1696,6 @@
       .tabs,
       .footer,
       .pending-card,
-      .task-card,
       .media-card,
       .settings-group,
       .pending-save-location-menu {
@@ -1689,10 +1709,8 @@
       .pending-option:hover { background: var(--bg3); }
       .btn-primary:hover,
       .settings-test-button:hover { background: #df6b43; border-color: #df6b43; }
-      .btn-danger,
-      .state-error { border-color: #8a4141; }
+      .btn-danger { border-color: #8a4141; }
       .btn-danger:hover { background: #58292b; }
-      .state-paused { border-color: #7c612a; }
       .progress-fill.active { background: linear-gradient(90deg, var(--blue), #9abbff); }
       .progress-fill.complete { background: linear-gradient(90deg, var(--green), #7be0a3); }
       .media-card-video {
@@ -1767,7 +1785,6 @@
       .tabs,
       .footer,
       .pending-card,
-      .task-card,
       .media-card,
       .settings-group,
       .pending-save-location-menu {
@@ -1902,17 +1919,14 @@ body:has(#panel-settings.active) .host-service-notice { display: none; }
 <!-- Tabs -->
 <div class="tabs">
   <div class="tab active" data-tab="tasks">
-    <img class="tab-icon" src="assets/file-icons/task-bar.svg" alt="" aria-hidden="true"/>
     <span data-i18n="tabTasks">任务</span>
     <span class="tab-badge" id="pendingBadge" style="display:none">0</span>
   </div>
   <div class="tab" data-tab="media" id="mediaTab">
-    <img class="tab-icon" src="assets/file-icons/media-bar.svg" alt="" aria-hidden="true"/>
     <span data-i18n="tabMedia">媒体</span>
     <span class="tab-badge" id="mediaBadge" style="display:none">0</span>
   </div>
   <div class="tab" data-tab="settings">
-    <img class="tab-icon" src="assets/file-icons/settings-bar.svg" alt="" aria-hidden="true"/>
     <span data-i18n="tabSettings">设置</span>
   </div>
 </div>
@@ -2249,7 +2263,7 @@ body:has(#panel-settings.active) .host-service-notice { display: none; }
 <!-- Footer -->
 <div class="footer" id="footerBar" style="display:none">
   <div id="footerStatsLabel">活跃 0 · 完成 0</div>
-  <div><span data-i18n="footerSpeed">速度</span> <span id="fSpeed">—</span></div>
+  <div><span data-i18n="footerSpeed">总速度</span> <span id="fSpeed">—</span></div>
 </div>
 
   <script src="filename-logic.js"></script>

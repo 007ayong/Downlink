@@ -529,14 +529,9 @@ function createPendingCard(item, { filename, canForceSingleThread }) {
   return card;
 }
 
-function appendTaskMeta(meta, text) {
-  if (!text) return;
-  meta.appendChild(createTextElement('span', '', text));
-}
-
 function createTaskCard(task, { name, stateKey, pct, showProgress, eta, canViewInGopeed }) {
   const card = document.createElement('div');
-  card.className = `task-card ${stateKey}`;
+  card.className = 'task-card';
 
   const top = document.createElement('div');
   top.className = 'task-top';
@@ -544,41 +539,45 @@ function createTaskCard(task, { name, stateKey, pct, showProgress, eta, canViewI
   iconWrap.className = 'task-icon';
   iconWrap.appendChild(createIconImage(getFileIcon({ name, mime: task.mime, kind: task.kind })));
 
-  const info = document.createElement('div');
-  info.className = 'task-info';
   const taskName = createTextElement('div', 'task-name', name);
   taskName.title = name;
-  const meta = document.createElement('div');
-  meta.className = 'task-meta';
-  if (task.totalLength) appendTaskMeta(meta, `${fmt(task.completedLength)} / ${fmt(task.totalLength)}`);
-  if (task.targetName) appendTaskMeta(meta, `${popupAppT('targetLabel', undefined, '目标')} ${task.targetName}`);
-  if (stateKey === 'active' && task.downloadSpeed) appendTaskMeta(meta, `${popupAppT('speedLabel', undefined, '速度')} ${fmtSpeed(task.downloadSpeed)}`);
-  if (stateKey === 'active' && eta) appendTaskMeta(meta, `${popupAppT('etaLabel', undefined, '剩余')} ${eta}`);
-  if (task.connections) appendTaskMeta(meta, popupAppT('connectionsCount', [task.connections], `${task.connections}线`));
-  info.appendChild(taskName);
-  info.appendChild(meta);
-
   top.appendChild(iconWrap);
-  top.appendChild(info);
-  top.appendChild(createTextElement('span', `state-pill state-${stateKey}`, getStateLabel(stateKey)));
+  top.appendChild(taskName);
+  top.appendChild(createTextElement('span', `task-state state-${stateKey}`, getStateLabel(stateKey)));
   card.appendChild(top);
 
   if (showProgress) {
-    const progress = document.createElement('div');
-    progress.className = 'task-progress';
     const track = document.createElement('div');
     track.className = 'progress-track';
+    track.title = `${pct}%`;
+    track.setAttribute('role', 'progressbar');
+    track.setAttribute('aria-label', name);
+    track.setAttribute('aria-valuenow', String(pct));
     const fill = document.createElement('div');
     fill.className = `progress-fill ${stateKey}`;
     fill.style.width = `${pct}%`;
     track.appendChild(fill);
-    const row = document.createElement('div');
-    row.className = 'progress-row';
-    row.appendChild(createTextElement('span', '', fmt(task.completedLength)));
-    row.appendChild(createTextElement('span', 'progress-pct', `${pct}%`));
-    progress.appendChild(track);
-    progress.appendChild(row);
-    card.appendChild(progress);
+    card.appendChild(track);
+  }
+
+  const isActive = stateKey === 'active';
+  const size = task.totalLength
+    ? `${fmt(task.completedLength)} / ${fmt(task.totalLength)}`
+    : showProgress ? `${fmt(task.completedLength)}${isActive ? ' / —' : ''}` : '';
+  const details = [];
+  if (isActive) {
+    details.push(fmtSpeed(task.downloadSpeed));
+    details.push(`${popupAppT('etaLabel', undefined, '剩余')} ${eta || '—'}`);
+  }
+  if (task.connections) details.push(popupAppT('connectionsCount', [task.connections], `${task.connections}线`));
+  if (task.targetName) details.push(`${popupAppT('targetLabel', undefined, '目标')} ${task.targetName}`);
+
+  if (size || details.length) {
+    const meta = document.createElement('div');
+    meta.className = 'task-meta';
+    meta.appendChild(createTextElement('span', 'task-size', size));
+    if (details.length) meta.appendChild(createTextElement('span', 'task-details', details.join(' · ')));
+    card.appendChild(meta);
   }
 
   const actions = document.createElement('div');
@@ -588,13 +587,13 @@ function createTaskCard(task, { name, stateKey, pct, showProgress, eta, canViewI
     card.appendChild(actions);
     return card;
   }
-  if (canViewInGopeed) actions.appendChild(createTaskButton(popupAppT('gopeedView', undefined, 'Gopeed中查看'), 'gopeed-view'));
+  if (canViewInGopeed) actions.appendChild(createTaskButton(popupAppT('gopeedView', undefined, '在 Gopeed 中显示'), 'gopeed-view'));
+  if (['active', 'paused', 'waiting'].includes(stateKey)) actions.appendChild(createTaskButton(popupAppT('cancelTask', undefined, '取消'), 'remove', { gid: task.gid, danger: true }));
   // 只有 Aria2 任务支持扩展侧暂停/继续，Gopeed 等其他下载器不显示这两个按钮。
   const canPause = !task.provider || task.provider === 'aria2';
   if (stateKey === 'active' && canPause) actions.appendChild(createTaskButton(popupAppT('pauseTask', undefined, '暂停'), 'pause', { gid: task.gid }));
   if (stateKey === 'paused' && canPause) actions.appendChild(createTaskButton(popupAppT('resumeTask', undefined, '继续'), 'resume', { gid: task.gid }));
   if (stateKey === 'complete') actions.appendChild(createTaskButton(popupAppT('clearTask', undefined, '清除'), 'remove', { gid: task.gid }));
-  if (['active', 'paused', 'waiting'].includes(stateKey)) actions.appendChild(createTaskButton(popupAppT('cancelTask', undefined, '取消'), 'remove', { gid: task.gid, danger: true }));
   if (stateKey === 'sent') actions.appendChild(createTaskButton(popupAppT('clearTask', undefined, '清除'), 'remove', { gid: task.gid }));
   if (stateKey === 'error') actions.appendChild(createTaskButton(popupAppT('clearTask', undefined, '清除'), 'remove', { gid: task.gid, danger: true }));
   card.appendChild(actions);
