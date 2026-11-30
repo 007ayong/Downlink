@@ -550,7 +550,15 @@ test('task card switches Aria2 pause and resume while keeping external downloade
   popup.renderTasks({ file: { ...task, provider: 'motrix' } }, {});
   const card = taskList.children[0];
   assert.equal(card.className, 'task-card');
-  assert.deepEqual(Array.from(card.querySelectorAll('[data-action]'), (button) => button.dataset.action), ['motrix-view']);
+  assert.equal(card.querySelectorAll('[data-action]').length, 0);
+
+  popup.renderTasks({ file: { ...task, provider: 'motrix', status: 'complete' } }, {});
+  const [reveal] = taskList.children[0].querySelectorAll('[data-action]');
+  assert.equal(reveal.dataset.action, 'motrix-reveal');
+  assert.equal(reveal.textContent, '在文件管理器中显示');
+  reveal.click();
+  assert.equal(popup.chrome._sentMessages.at(-1).type, 'REVEAL_MOTRIX_TASK');
+  assert.equal(popup.chrome._sentMessages.at(-1).gid, 'file');
 });
 
 test('active task metadata has placeholders before download stats arrive', () => {
@@ -2545,3 +2553,123 @@ test('popup profiles retain edits when switching and deleting, and load remote c
   assert.equal(get('cfgAria2ProfileName').value, 'NAS');
   assert.equal(get('cfgSecret').value, 'nas-secret');
 });
+
+test('Motrix uses the smart merge controls and sends the selected pair and format', async () => {
+  const pageUrl = 'https://example.com/watch';
+  const video = { id: 'video', kind: 'video', duration: 60, width: 1280, height: 720,
+    filename: 'movie.mp4', resourceUrl: 'https://cdn.example.com/video.mp4', pageUrl };
+  const audio = { id: 'audio', kind: 'audio', duration: 60,
+    filename: 'track.m4a', resourceUrl: 'https://cdn.example.com/audio.m4a', pageUrl };
+  const popup = loadPopupRuntime({
+    state: { config: { downloaderType: 'motrix' }, media: { 1: [video, audio] } },
+    tabUrl: pageUrl,
+    messageResponses: { ADD_MOTRIX_MEDIA_MERGE: { ok: true, gid: 'merged' } },
+  });
+  await new Promise(resolve => setTimeout(resolve, 0));
+  await new Promise(resolve => setTimeout(resolve, 0));
+  const { document } = popup;
+  const cards = document.getElementById('mediaList').children;
+  const checkbox = cards[0].querySelector('[data-select-media-id]');
+  checkbox.checked = true;
+  checkbox._listeners.change[0]();
+  assert.equal(cards[1].querySelector('[data-select-media-id]').checked, true);
+  const button = document.getElementById('mergeRayburstMediaBtn');
+  assert.equal(button.disabled, false);
+  document.getElementById('rayburstMergeFilename').value = 'my movie';
+  document.getElementById('rayburstMergeFormat').value = 'mkv';
+  button.click();
+  const message = popup.chrome._sentMessages.findLast(item => item?.type === 'ADD_MOTRIX_MEDIA_MERGE');
+  assert.deepEqual(JSON.parse(JSON.stringify(message)), {
+    type: 'ADD_MOTRIX_MEDIA_MERGE', ids: ['video', 'audio'], filename: 'my movie', format: 'mkv',
+  });
+});
+
+for (const [provider, label] of [['motrix', 'Motrix'], ['motrixnext', 'Rayburst']]) {
+  test(`${label} matches Bilibili CDN tracks in either direction before durations are available`, async () => {
+    const pageUrl = 'https://www.bilibili.com/video/example';
+    const tracks = [
+      { id: 'video', kind: 'video', cid: '336643049', suffix: '_x2', representation: '30077', host: 'upos-sz-estgcos' },
+      { id: 'audio', kind: 'audio', cid: '336643049', suffix: '', representation: '30232', host: 'upos-sz-mirrorcos' },
+      { id: 'other-audio', kind: 'audio', cid: '44049433956', suffix: '_qe1', representation: '30232', host: 'upos-sz-mirrorcos' },
+      { id: 'other-video', kind: 'video', cid: '44049433956', suffix: '_qe1', representation: '100026', host: 'upos-sz-mirrorhw' },
+    ].map(({ id, kind, cid, suffix, representation, host }) => ({
+      id, kind, pageUrl, metadataProbed: true,
+      filename: `${cid}${suffix}-1-${representation}.m4s`,
+      resourceUrl: `https://${host}.bilivideo.com/upgcxcode/55/39/${cid}/${cid}${suffix}-1-${representation}.m4s?token=signed`,
+    }));
+    const popup = loadPopupRuntime({
+      state: { config: { downloaderType: provider }, media: { 1: tracks } },
+      tabUrl: pageUrl,
+    });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const cards = popup.document.getElementById('mediaList').children;
+    const checkbox = index => cards[index].querySelector('[data-select-media-id]');
+    const select = (index, checked) => {
+      checkbox(index).checked = checked;
+      checkbox(index)._listeners.change[0]();
+    };
+    const mergeButton = popup.document.getElementById('mergeRayburstMediaBtn');
+
+    for (const [anchor, companion] of [[0, 1], [1, 0], [2, 3], [3, 2]]) {
+      select(anchor, true);
+      assert.equal(checkbox(companion).checked, true);
+      for (const index of cards.keys()) {
+        assert.equal(checkbox(index).checked, index === anchor || index === companion);
+      }
+      assert.equal(mergeButton.disabled, false);
+      select(anchor, false);
+      assert.equal(checkbox(companion).checked, false);
+    }
+  });
+}
+
+for (const provider of ['motrix', 'motrixnext']) {
+  test(`${provider} matches opaque Bilibili tracks using player groups and deduplicates mirrors`, async () => {
+    const pageUrl = 'https://www.bilibili.com/video/example';
+    const media = [
+      ['video', 'video', 'one.bilivideo.com', 'player:1', 1],
+      ['audio', 'audio', 'one.bilivideo.com', 'player:1', 2],
+      ['mirror', 'audio', 'other.bilivideo.cn', 'player:1', 2],
+      ['another', 'audio', 'one.bilivideo.com', 'player:2', 3],
+    ].map(([id, kind, host, group, representation]) => ({
+      id, kind, pageUrl, group, representation, metadataProbed: true,
+      resourceUrl: `https://${host}/opaque/${id}?signed=123`,
+    }));
+    let playerDataReady = false;
+    const popup = loadPopupRuntime({
+      state: { config: { downloaderType: provider }, media: { 1: media } },
+      tabUrl: pageUrl,
+      tabMessageResponse: (_tabId, message) => ({
+        url: pageUrl,
+        playerTracks: playerDataReady ? media
+          .filter(item => message.trackUrls?.includes(item.resourceUrl))
+          .map(({ resourceUrl, group, kind, representation }) => [resourceUrl, group, kind, representation]) : [],
+      }),
+    });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    await new Promise(resolve => setTimeout(resolve, 0));
+    const cards = popup.document.getElementById('mediaList').children;
+    const checkbox = index => cards[index].querySelector('[data-select-media-id]');
+    const select = (index, checked) => {
+      checkbox(index).checked = checked;
+      checkbox(index)._listeners.change[0]();
+    };
+    const mergeButton = popup.document.getElementById('mergeRayburstMediaBtn');
+    select(0, true);
+    assert.equal(mergeButton.disabled, true);
+    playerDataReady = true;
+    await popup.refreshRayburstPageTitle();
+    assert.equal(checkbox(1).checked, true);
+    assert.equal(checkbox(2).checked, false);
+    assert.equal(checkbox(3).checked, false);
+    assert.equal(mergeButton.disabled, false);
+
+    select(0, false);
+    select(2, true);
+    assert.equal(checkbox(0).checked, true);
+    assert.equal(checkbox(1).checked, false);
+    assert.equal(checkbox(3).checked, false);
+    assert.equal(mergeButton.disabled, false);
+  });
+}

@@ -210,7 +210,7 @@ test('Safari packages the complete Rayburst collection merge workflow', () => {
   assert.match(popupHtml, /id="rayburstMergeBar"/);
   assert.match(popupHtml, /id="rayburstMergeFormatPicker"/);
   assert.match(popupApp, /type: 'ADD_RAYBURST_MEDIA_COLLECTION'/);
-  assert.match(popupApp, /currentConfig\.downloaderType === 'motrixnext'/);
+  assert.match(popupApp, /provider === 'motrixnext' \|\| \(provider === 'motrix' && !isSafariPopupRuntime\(\)\)/);
   assert.match(handler, /hydrateSafariTaskRequestContext/);
   assert.match(handler, /sendRayburstCollection/);
   assert.match(handler, /msg\.format/);

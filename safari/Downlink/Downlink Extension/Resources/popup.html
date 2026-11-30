@@ -771,7 +771,8 @@
       background: currentColor;
       clip-path: polygon(0 0, 100% 50%, 0 100%, 0 0, 18% 28%, 18% 72%, 67% 50%, 18% 28%);
     }
-    .task-actions [data-action$="-view"]::after { content: "↗" / ""; }
+    .task-actions [data-action$="-view"]::after,
+    .task-actions [data-action="motrix-reveal"]::after { content: "↗" / ""; }
 
     .task-btn {
       flex: 1; padding: 5px 0;
@@ -1978,7 +1979,7 @@ body:has(#panel-settings.active) .host-service-notice { display: none; }
   <div class="media-list" id="mediaList"></div>
   <div class="rayburst-selection-bar" id="rayburstMergeBar" hidden>
     <div class="rayburst-selection-copy">
-      <div class="rayburst-selection-title" data-i18n="rayburstSmartMerge">Rayburst 智能合并</div>
+      <div class="rayburst-selection-title" data-i18n="smartMediaMerge">智能合并</div>
       <div class="rayburst-selection-status" id="rayburstMergeStatus"></div>
     </div>
     <button class="btn btn-primary" id="mergeRayburstMediaBtn" data-i18n="mergeWithRayburst" disabled>合并下载</button>

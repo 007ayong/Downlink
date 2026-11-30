@@ -583,8 +583,10 @@ function createTaskCard(task, { name, stateKey, pct, showProgress, eta, canViewI
   const actions = document.createElement('div');
   actions.className = 'task-actions';
   if (task.provider === 'motrix') {
-    actions.appendChild(createTaskButton(popupAppT('motrixView', undefined, '在 Motrix 中显示'), 'motrix-view'));
-    card.appendChild(actions);
+    if (stateKey === 'complete' && !isSafariPopupRuntime()) {
+      actions.appendChild(createTaskButton(popupAppT('revealTaskFile', undefined, '在文件管理器中显示'), 'motrix-reveal', { gid: task.gid }));
+      card.appendChild(actions);
+    }
     return card;
   }
   if (canViewInGopeed) actions.appendChild(createTaskButton(popupAppT('gopeedView', undefined, '在 Gopeed 中显示'), 'gopeed-view'));
@@ -609,6 +611,10 @@ function createMediaFact(iconName, text, className = '') {
   return fact;
 }
 
+function supportsMediaMerge(provider = currentConfig.downloaderType) {
+  return provider === 'motrixnext' || (provider === 'motrix' && !isSafariPopupRuntime());
+}
+
 function rayburstMergeTrackType(item = {}) {
   if (item.streamProtocol || item.isLive === true) return '';
   if (item.kind === 'audio' || item.kind === 'video') return item.kind;
@@ -624,11 +630,26 @@ function bilibiliTrackUrl(item) {
 function bilibiliTrackCid(item) {
   const url = bilibiliTrackUrl(item);
   if (!url) return '';
-  const match = url.pathname.match(/\/(\d+)(?:_da\d+)?-\d+-\d+\.m4s$/i);
+  // The CDN directory and track basename repeat the CID, even with variant suffixes.
+  const cdnTrack = url.pathname.match(/^\/upgcxcode\/\d+\/\d+\/(\d+)\/\1(?:_[a-z0-9]+)*-\d+-\d+\.m4s$/i);
+  if (cdnTrack) return cdnTrack[1];
+  if (/^\/upgcxcode\//i.test(url.pathname)) return '';
+  const match = url.pathname.match(/\/(\d+)(?:_(?:da|qe)\d+)?-\d+-\d+\.m4s$/i);
   return match?.[1] || '';
 }
 
 const bilibiliTitlesByCid = new Map();
+const bilibiliPlayerTracks = new Map();
+
+function bilibiliPlayerTrack(item) {
+  return bilibiliPlayerTracks.get(item?.resourceUrl);
+}
+
+function bilibiliPlayerGroupsConflict(first, second) {
+  const firstGroup = bilibiliPlayerTrack(first)?.group;
+  const secondGroup = bilibiliPlayerTrack(second)?.group;
+  return firstGroup && secondGroup && firstGroup !== secondGroup;
+}
 
 function bilibiliTrackTitle(item) {
   return bilibiliTitlesByCid.get(bilibiliTrackCid(item)) || '';
@@ -654,23 +675,31 @@ function findRayburstCompanion(anchor, media) {
   if (!anchorKind) return null;
   const oppositeKind = anchorKind === 'video' ? 'audio' : 'video';
   const cid = bilibiliTrackCid(anchor);
+  const playerGroup = bilibiliPlayerTrack(anchor)?.group;
+  const inPlayerGroup = item => bilibiliPlayerTrack(item)?.group === playerGroup;
+  const usePlayerGroup = Boolean(playerGroup && media.some(item =>
+    inPlayerGroup(item) && rayburstMergeTrackType(item) === oppositeKind));
+  const sameEpisode = item => usePlayerGroup ? inPlayerGroup(item) : Boolean(cid && bilibiliTrackCid(item) === cid);
+  media = media.filter(item => !bilibiliPlayerGroupsConflict(anchor, item));
   // A shared page title and duration cannot identify an opaque Bilibili track.
-  if (!cid && bilibiliTrackUrl(anchor)) return null;
+  if (!usePlayerGroup && !cid && (playerGroup || bilibiliTrackUrl(anchor))) return null;
 
   const duration = anchor.duration;
-  if (cid) {
-    const sameEpisode = media.filter((item) => rayburstMergeTrackType(item) === oppositeKind
-      && bilibiliTrackCid(item) === cid
+  if (usePlayerGroup || cid) {
+    const episodeTracks = media.filter((item) => rayburstMergeTrackType(item) === oppositeKind
+      && sameEpisode(item)
       && !rayburstDurationsConflict(anchor, item));
-    if (sameEpisode.length) {
-      const anchorHost = bilibiliTrackUrl(anchor).hostname;
+    if (episodeTracks.length) {
+      const anchorHost = rayburstPageUrl(anchor.resourceUrl)?.hostname;
       const tracks = new Map();
-      for (const item of sameEpisode) {
-        const url = bilibiliTrackUrl(item);
+      for (const item of episodeTracks) {
+        const url = rayburstPageUrl(item.resourceUrl);
         // Bilibili uses the same CID and representation filename on alternate CDNs.
-        const key = url.pathname.split('/').pop().toLowerCase();
+        const key = usePlayerGroup
+          ? bilibiliPlayerTrack(item).representation
+          : url.pathname.split('/').pop().toLowerCase();
         const existing = tracks.get(key);
-        if (!existing || (url.hostname === anchorHost && bilibiliTrackUrl(existing).hostname !== anchorHost)) {
+        if (!existing || (url.hostname === anchorHost && rayburstPageUrl(existing.resourceUrl)?.hostname !== anchorHost)) {
           tracks.set(key, item);
         }
       }
@@ -682,13 +711,12 @@ function findRayburstCompanion(anchor, media) {
   const anchorPage = rayburstPageUrl(anchor.pageUrl)?.href;
   const candidates = media.filter((item) => {
     const page = rayburstPageUrl(item.pageUrl)?.href;
-    const candidateCid = bilibiliTrackCid(item);
-    const sameEpisode = Boolean(cid && cid === candidateCid);
-    if (cid ? !sameEpisode : bilibiliTrackUrl(item)) return false;
+    const matchingEpisode = sameEpisode(item);
+    if (usePlayerGroup || cid ? !matchingEpisode : bilibiliTrackUrl(item) || bilibiliPlayerTrack(item)) return false;
     return rayburstMergeTrackType(item) === oppositeKind
       && Number.isFinite(item.duration) && item.duration > 0
       && !rayburstDurationsConflict(anchor, item)
-      && (sameEpisode || ((!anchorPage || !page || page === anchorPage)
+      && (matchingEpisode || ((!anchorPage || !page || page === anchorPage)
         && (!anchor.pageTitle || !item.pageTitle || anchor.pageTitle === item.pageTitle)));
   }).map((item) => ({
     item,
@@ -702,11 +730,10 @@ function findRayburstCompanion(anchor, media) {
   const tied = candidates.filter((candidate) => candidate.samePage === best.samePage
     && candidate.difference - best.difference <= 0.15);
   if (tied.length === 1) return best.item;
-  const sameVideo = tied.every(({ item, samePage }) => (
-    cid && bilibiliTrackCid(item) === cid
-  ) || (anchorPage && anchor.pageTitle && samePage && item.pageTitle === anchor.pageTitle));
-  if (oppositeKind === 'audio' && cid && tied.every(({ item }) => (
-    bilibiliTrackCid(item) === cid && Number.isFinite(item.size) && item.size > 0
+  const sameVideo = tied.every(({ item, samePage }) => sameEpisode(item)
+    || (anchorPage && anchor.pageTitle && samePage && item.pageTitle === anchor.pageTitle));
+  if (oppositeKind === 'audio' && (usePlayerGroup || cid) && tied.every(({ item }) => (
+    sameEpisode(item) && Number.isFinite(item.size) && item.size > 0
   ))) {
     // For the same episode and near-identical durations, size favors higher-bitrate audio.
     const ranked = tied.map(({ item }) => item).sort((a, b) => b.size - a.size);
@@ -763,15 +790,22 @@ function refreshRayburstPageTitle() {
   const tabId = currentTabId;
   const tabUrl = currentTabUrl;
   if (tabId == null) return Promise.resolve();
-  const cids = [...new Set((currentState.media?.[tabId] || []).map(bilibiliTrackCid).filter(Boolean))];
-  if (currentConfig.downloaderType !== 'motrixnext' && !cids.length) return Promise.resolve();
+  const capturedMedia = currentState.media?.[tabId] || [];
+  const cids = [...new Set(capturedMedia.map(bilibiliTrackCid).filter(Boolean))];
+  const isBilibili = rayburstPageUrl(tabUrl)?.hostname === 'www.bilibili.com';
+  const trackUrls = new Set(isBilibili && supportsMediaMerge()
+    ? capturedMedia.filter(item => rayburstMergeTrackType(item)).map(item => item.resourceUrl)
+    : []);
+  if (!supportsMediaMerge() && !cids.length) return Promise.resolve();
   const request = ++rayburstTitleRequest;
   return new Promise((resolve) => {
     const timeout = setTimeout(() => {
       if (request === rayburstTitleRequest) rayburstTitleRequest++;
       resolve();
     }, 600);
-    chrome.tabs.sendMessage(tabId, { type: 'GET_MEDIA_PAGE_TITLE', cids }, { frameId: 0 }, (response) => {
+    const message = { type: 'GET_MEDIA_PAGE_TITLE', cids };
+    if (trackUrls.size) message.trackUrls = [...trackUrls];
+    chrome.tabs.sendMessage(tabId, message, { frameId: 0 }, (response) => {
       clearTimeout(timeout);
       const liveUrl = rayburstPageUrl(response?.url);
       const snapshot = rayburstPageUrl(tabUrl);
@@ -782,6 +816,18 @@ function refreshRayburstPageTitle() {
           if (!Array.isArray(entry)) continue;
           const [cid, title] = entry;
           if (cids.includes(cid) && typeof title === 'string' && title.trim()) bilibiliTitlesByCid.set(cid, title);
+        }
+        if (Array.isArray(response.playerTracks)) {
+          for (const url of trackUrls) bilibiliPlayerTracks.delete(url);
+          const tracksByUrl = new Map(capturedMedia.map(item => [item.resourceUrl, item]));
+          for (const entry of response.playerTracks) {
+            if (!Array.isArray(entry)) continue;
+            const [url, group, kind, representation] = entry;
+            if (trackUrls.has(url) && rayburstMergeTrackType(tracksByUrl.get(url)) === kind
+              && typeof group === 'string' && Number.isSafeInteger(representation)) {
+              bilibiliPlayerTracks.set(url, { group, representation });
+            }
+          }
         }
         if (response.title && liveUrl.pathname === snapshot.pathname) {
           currentTabUrl = liveUrl.href;
@@ -821,7 +867,7 @@ function updateRayburstMergeControls(media = []) {
   const filenameInput = document.getElementById('rayburstMergeFilename');
   const formatSelect = document.getElementById('rayburstMergeFormat');
   if (!button) return;
-  const enabled = currentConfig.downloaderType === 'motrixnext';
+  const enabled = supportsMediaMerge();
   const existingIds = new Set(media.map((item) => item.id));
   for (const id of selectedRayburstMediaIds) {
     if (!existingIds.has(id)) selectedRayburstMediaIds.delete(id);
@@ -830,7 +876,7 @@ function updateRayburstMergeControls(media = []) {
   if (rayburstAutoCompanionId !== null) {
     const companion = media.find((item) => item.id === rayburstAutoCompanionId);
     const anchor = media.find((item) => item.id !== rayburstAutoCompanionId && selectedRayburstMediaIds.has(item.id));
-    if (!anchor || rayburstDurationsConflict(anchor, companion)) {
+    if (!anchor || rayburstDurationsConflict(anchor, companion) || bilibiliPlayerGroupsConflict(anchor, companion)) {
       selectedRayburstMediaIds.delete(rayburstAutoCompanionId);
       rayburstAutoCompanionId = null;
       rayburstMatchAnchorId = anchor?.id ?? null;
@@ -921,7 +967,7 @@ function createMediaCard(item, { iconSrc, durationText, resolutionText, displayF
   titleRow.appendChild(nameEl);
   titleRow.appendChild(nameInput);
   titleRow.appendChild(editBtn);
-  if (currentConfig.downloaderType === 'motrixnext' && rayburstMergeTrackType(item)) {
+  if (supportsMediaMerge() && rayburstMergeTrackType(item)) {
     const checkbox = document.createElement('input');
     checkbox.type = 'checkbox';
     checkbox.className = 'media-select-checkbox';
@@ -1345,18 +1391,26 @@ function renderTasks(tasks, pending) {
       if (icon) icon.addEventListener('error', handleTaskIconError);
       card.querySelectorAll('[data-action]').forEach((btn) => {
         btn.addEventListener('click', () => {
-          if (['gopeed-view', 'motrix-view'].includes(btn.dataset.action)) {
-            const isMotrix = btn.dataset.action === 'motrix-view';
-            const fallback = isMotrix ? popupAppT('cannotLaunchMotrix', undefined, '无法唤起 Motrix') : popupAppT('cannotLaunchGopeed', undefined, '无法唤起 Gopeed');
+          const reveal = btn.dataset.action === 'motrix-reveal';
+          if (reveal || btn.dataset.action === 'gopeed-view') {
+            const fallback = reveal
+              ? popupAppT('motrixRevealFailed', undefined, '无法定位下载文件')
+              : popupAppT('cannotLaunchGopeed', undefined, '无法唤起 Gopeed');
             btn.disabled = true;
             const originalText = btn.textContent;
             btn.textContent = popupAppT('opening', undefined, '打开中…');
-            chrome.runtime.sendMessage({ type: isMotrix ? 'OPEN_MOTRIX_VIEW' : 'OPEN_GOPEED_VIEW' }, (res) => {
-              if (!res?.ok) {
+            const message = reveal ? { type: 'REVEAL_MOTRIX_TASK', gid: btn.dataset.gid } : { type: 'OPEN_GOPEED_VIEW' };
+            chrome.runtime.sendMessage(message, (res) => {
+              const runtimeError = chrome.runtime.lastError?.message;
+              if (runtimeError || !res?.ok) {
+                const noResponse = reveal && !res && (!runtimeError || /went out of scope|message port closed|receiving end does not exist/i.test(runtimeError));
+                const detail = noResponse
+                  ? popupAppT('motrixRevealNoResponse', undefined, '扩展后台未响应，请重新加载 Downlink 后再试。')
+                  : runtimeError || res?.error || fallback;
                 showToast(popupAppT(
                   'openFailed',
-                  [res?.error || fallback],
-                  `打开失败：${res?.error || fallback}`
+                  [detail],
+                  `打开失败：${detail}`
                 ));
               }
               setTimeout(() => {
@@ -1928,7 +1982,7 @@ function renderMedia(mediaByTab, pausedTabs = [], mediaBlacklistBlockedTabs = []
     }
 
     const shouldProbeResolution = (item.kind === 'video' || item.kind === 'media') && (!item.width || !item.height);
-    const shouldProbeDuration = currentConfig.downloaderType === 'motrixnext'
+    const shouldProbeDuration = supportsMediaMerge()
       && rayburstMergeTrackType(item) && !item.duration;
     if ((shouldProbeResolution || shouldProbeDuration) && !item.metadataFailed && !item.metadataProbed) {
       // Defer metadata loading slightly to allow initial UI paint and avoid
@@ -2345,7 +2399,8 @@ document.getElementById('rayburstMergeFormatPicker')?.addEventListener('keydown'
 });
 
 document.getElementById('mergeRayburstMediaBtn').addEventListener('click', async () => {
-  if (rayburstMergeSubmitting) return;
+  const provider = currentConfig.downloaderType;
+  if (rayburstMergeSubmitting || !supportsMediaMerge(provider)) return;
   const tabId = currentTabId;
   const media = currentTabId == null ? [] : (currentState.media?.[currentTabId] || []);
   const selected = media.filter((item) => selectedRayburstMediaIds.has(item.id));
@@ -2366,7 +2421,7 @@ document.getElementById('mergeRayburstMediaBtn').addEventListener('click', async
   if (filenameInput?.value === filenameInput?.dataset.defaultBasename) {
     await refreshRayburstPageTitle();
   }
-  if (tabId !== currentTabId || !selected.every((item) => selectedRayburstMediaIds.has(item.id))) {
+  if (provider !== currentConfig.downloaderType || tabId !== currentTabId || !selected.every((item) => selectedRayburstMediaIds.has(item.id))) {
     rayburstMergeSubmitting = false;
     updateRayburstMergeControls(currentState.media?.[currentTabId] || []);
     return;
@@ -2380,21 +2435,29 @@ document.getElementById('mergeRayburstMediaBtn').addEventListener('click', async
     showToast(rayburstDurationConflictMessage());
     return;
   }
-  chrome.runtime.sendMessage({
-    type: 'ADD_RAYBURST_MEDIA_COLLECTION',
+  const merge = {
     ids: selected.map((item) => item.id),
     filename: rayburstOutputBasename(filenameInput?.value) || rayburstDefaultMergeBasename(selected),
     format: formatSelect?.value === 'mkv' ? 'mkv' : 'mp4',
-    connectionConfig: {
-      motrixNextPort: currentConfig.motrixNextPort,
-      motrixNextSecret: currentConfig.motrixNextSecret,
-    },
-  }, (res) => {
+  };
+  const message = provider === 'motrix'
+    ? { type: 'ADD_MOTRIX_MEDIA_MERGE', ...merge }
+    : {
+      type: 'ADD_RAYBURST_MEDIA_COLLECTION',
+      ...merge,
+      connectionConfig: {
+        motrixNextPort: currentConfig.motrixNextPort,
+        motrixNextSecret: currentConfig.motrixNextSecret,
+      },
+    };
+  chrome.runtime.sendMessage(message, (res) => {
     if (res?.ok) {
       selectedRayburstMediaIds.clear();
       if (filenameInput) filenameInput.dataset.videoId = '';
       document.querySelectorAll('[data-select-media-id]').forEach((checkbox) => { checkbox.checked = false; });
-      showToast(popupAppT('rayburstMergeSent', undefined, '已发送到 Rayburst 合并下载'));
+      showToast(provider === 'motrix'
+        ? popupAppT('motrixMergeSent', undefined, '已发送到 Motrix 合并下载')
+        : popupAppT('rayburstMergeSent', undefined, '已发送到 Rayburst 合并下载'));
     } else {
       showToast(res?.error || popupAppT('sendToDownloaderFailed', undefined, '发送到下载器失败。'));
     }
@@ -2461,6 +2524,10 @@ document.getElementById('toggleSniffingBtn').addEventListener('click', () => {
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   if (tabId !== currentTabId) return;
+  if (changeInfo.status === 'loading') {
+    bilibiliPlayerTracks.clear();
+    rayburstTitleRequest++;
+  }
   const nextUrl = changeInfo.url ?? tab?.url ?? currentTabUrl;
   const urlChanged = nextUrl !== currentTabUrl;
   const titleChanged = typeof changeInfo.title === 'string';
@@ -2475,7 +2542,13 @@ chrome.runtime.onMessage.addListener((msg) => {
   const previousMedia = currentState.media?.[currentTabId];
   renderState(msg);
   const media = currentState.media?.[currentTabId];
-  if (media !== previousMedia && media?.some((item) => bilibiliTrackCid(item) && !bilibiliTrackTitle(item))) {
+  if (media === previousMedia) return;
+  const hasUntitledCid = media?.some(item => bilibiliTrackCid(item) && !bilibiliTrackTitle(item));
+  const canReadPlayerTracks = supportsMediaMerge() && rayburstPageUrl(currentTabUrl)?.hostname === 'www.bilibili.com';
+  const previousUrls = new Set(canReadPlayerTracks ? previousMedia?.map(item => item.resourceUrl) : []);
+  const hasNewTrack = canReadPlayerTracks && media?.some(item =>
+    rayburstMergeTrackType(item) && !previousUrls.has(item.resourceUrl));
+  if (hasUntitledCid || hasNewTrack) {
     refreshRayburstPageTitle();
   }
 });

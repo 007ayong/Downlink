@@ -217,9 +217,9 @@ function loadContentScript({
     removeInlineScript(textContent) {
       mutationListener([{ addedNodes: [], removedNodes: [{ nodeName: 'SCRIPT', textContent }] }]);
     },
-    readMediaPageTitle(cids) {
+    readMediaPageTitle(cids, trackUrls) {
       let response;
-      messageListener({ type: 'GET_MEDIA_PAGE_TITLE', cids }, {}, (value) => { response = value; });
+      messageListener({ type: 'GET_MEDIA_PAGE_TITLE', cids, trackUrls }, {}, (value) => { response = value; });
       return response;
     },
     dispatchClick,
@@ -920,4 +920,34 @@ test('Safari captures extensionless GitHub release assets but leaves release pag
     assert.equal(event.defaultPrevented, isAsset, path);
     assert.equal(actionableMessages(messages).some((message) => message.type === 'CAPTURE_LINK_DOWNLOAD'), isAsset, path);
   }
+});
+
+test('Bilibili reports requested DASH track ownership from inline player data', () => {
+  const page = loadContentScript({ initialLocation: 'https://www.bilibili.com/video/BV123' });
+  const video = 'https://one.bilivideo.com/opaque-video?token=one';
+  const mirror = 'https://two.bilivideo.com/different-path?token=two';
+  const audio = 'https://one.bilivideo.com/opaque-audio?token=three';
+  const other = 'https://one.bilivideo.com/other-audio';
+  const unused = 'https://one.bilivideo.com/not-captured';
+  const dash = {
+    video: [{ base_url: video, backup_url: [mirror] }, { baseUrl: unused }],
+    dolby: { audio: [{ baseUrl: audio }] },
+  };
+  page.removeInlineScript(`window.__playinfo__=${JSON.stringify({ data: { dash } })};throw Error('must not run');`);
+  page.removeInlineScript(`window.__playinfo__=${JSON.stringify({ data: { dash } })};`);
+  page.removeInlineScript(`const playurlSSRData=${JSON.stringify({
+    data: { result: { arc: { cid: 123 }, video_info: { dash: { audio: [{ baseUrl: other }] } } } },
+  })};`);
+
+  const rows = JSON.parse(JSON.stringify(page.readMediaPageTitle([], [video, mirror, audio, other]).playerTracks));
+  assert.deepEqual(rows.map(row => row[0]), [video, mirror, audio, other]);
+  assert.deepEqual(rows.map(row => row[2]), ['video', 'video', 'audio', 'audio']);
+  assert.equal(rows[0][1], rows[2][1]);
+  assert.equal(rows[0][3], rows[1][3]);
+  assert.equal(rows[3][1], 'cid:123');
+  assert.notEqual(rows[0][1], rows[3][1]);
+
+  page.removeInlineScript(`window.__playinfo__=${JSON.stringify({ data: { cid: 999, dash: { audio: [{ baseUrl: audio }] } } })};`);
+  const afterConflict = page.readMediaPageTitle([], [audio, audio + '&different=1']).playerTracks;
+  assert.equal(afterConflict.length, 0);
 });

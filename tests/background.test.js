@@ -7280,3 +7280,60 @@ test('Rayburst v3 connection accepts capabilities without filenameHints', async 
   const clients = background.BackgroundDownloaders.createClients({ getConfig: () => ({}), notify() {} });
   assert.equal((await clients.testMotrixNextConnection({ motrixNextPort: '29110' })).ok, true);
 });
+
+test('Motrix media merge submits both captured tracks and tracks the returned task', async () => {
+  const background = loadBackgroundRuntime({ downloaderType: 'motrix' });
+  let submitted;
+  background.DownlinkMotrix = { send: async task => {
+    submitted = task;
+    return { ok: true, gid: 'merged' };
+  }, refresh: async () => {} };
+  const { mediaManager } = background.__backgroundTestHooks;
+  mediaManager.clearMediaResources();
+  const pageUrl = 'https://example.com/watch';
+  for (const [kind, filename] of [['video', 'movie.mp4'], ['audio', 'track.m4a']]) {
+    mediaManager.upsertMediaResource({
+      id: kind, kind, filename, tabId: 1, pageUrl,
+      resourceUrl: `https://cdn.example.com/${filename}`, headers: { referer: pageUrl },
+    });
+  }
+  const type = 'ADD_MOTRIX_MEDIA_MERGE';
+  const invalid = await invokeBackgroundMessage(background, { type, ids: ['video'] });
+  assert.equal(invalid.ok, false);
+  assert.equal(submitted, undefined);
+
+  const result = await invokeBackgroundMessage(background, {
+    type, ids: ['audio', 'video'], filename: 'renamed.mp4', format: 'mkv',
+  });
+  assert.equal(result.gid, 'merged');
+  assert.equal(submitted.filename, 'renamed.mkv');
+  assert.equal(submitted.mux.container, 'mkv');
+  assert.equal(submitted.mux.video.url, 'https://cdn.example.com/movie.mp4');
+  assert.equal(submitted.mux.audio.url, 'https://cdn.example.com/track.m4a');
+  assert.equal(submitted.mux.audio.headers.referer, pageUrl);
+  const state = await invokeBackgroundMessage(background, { type: 'GET_STATE' });
+  assert.equal(state.tasks.merged.provider, 'motrix');
+});
+
+test('Only extension pages can reveal a completed tracked Motrix task', async () => {
+  const background = loadBackgroundRuntime();
+  const revealed = [];
+  background.DownlinkMotrix = { async reveal(gid) {
+    revealed.push(gid);
+    return { ok: true };
+  } };
+  vm.runInContext(`
+    tasks.done = { gid: 'done', provider: 'motrix', status: 'complete' };
+    tasks.active = { gid: 'active', provider: 'motrix', status: 'active' };
+    tasks.aria2 = { gid: 'aria2', provider: 'aria2', status: 'complete' };
+  `, background);
+  const sender = { url: background.chrome.runtime.getURL('popup.html') };
+  const type = 'REVEAL_MOTRIX_TASK';
+  for (const gid of ['active', 'aria2', 'missing']) {
+    assert.equal((await invokeBackgroundMessage(background, { type, gid }, sender)).ok, false);
+  }
+  assert.equal((await invokeBackgroundMessage(background, { type, gid: 'done' }, { url: 'https://example.com/' })).ok, false);
+  const result = await invokeBackgroundMessage(background, { type, gid: 'done', path: '/ignored' }, sender);
+  assert.equal(result.ok, true);
+  assert.deepEqual(revealed, ['done']);
+});

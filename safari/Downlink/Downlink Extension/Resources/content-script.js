@@ -595,12 +595,62 @@
   }
 
   const bilibiliTitlesByCid = new Map();
+  const bilibiliPlayerTracks = new Map();
+  const bilibiliAnonymousPlayerGroups = new Map();
   const readBilibiliScripts = new WeakSet();
+  let bilibiliPlayerGroup = 0;
+  let bilibiliPlayerTrackId = 0;
+
+  function readBilibiliPlayerTracks(data) {
+    const payload = data.data?.result || data.result || data.data;
+    const dash = payload?.dash || payload?.video_info?.dash;
+    if (!dash) return;
+    const cid = String(payload.arc?.cid || payload.cid || '');
+    let group = `cid:${cid}`;
+    if (!/^\d+$/.test(cid)) {
+      const signature = JSON.stringify(dash);
+      group = bilibiliAnonymousPlayerGroups.get(signature);
+      if (!group) {
+        group = `player:${++bilibiliPlayerGroup}`;
+        bilibiliAnonymousPlayerGroups.set(signature, group);
+        if (bilibiliAnonymousPlayerGroups.size > 16) {
+          bilibiliAnonymousPlayerGroups.delete(bilibiliAnonymousPlayerGroups.keys().next().value);
+        }
+      }
+    }
+    const audio = [dash.audio, dash.dolby?.audio, [dash.flac?.audio]]
+      .flatMap(tracks => Array.isArray(tracks) ? tracks : []);
+    for (const [kind, tracks] of [['video', dash.video], ['audio', audio]]) {
+      if (!Array.isArray(tracks)) continue;
+      for (const track of tracks) {
+        const base = track?.baseUrl || track?.base_url;
+        const backups = track?.backupUrl || track?.backup_url;
+        const urls = [base, ...(Array.isArray(backups) ? backups : [])];
+        const representation = ++bilibiliPlayerTrackId;
+        for (const value of urls) {
+          if (typeof value !== 'string') continue;
+          try {
+            const url = new URL(value);
+            if (url.protocol !== 'https:' && url.protocol !== 'http:') continue;
+            const previous = bilibiliPlayerTracks.get(url.href);
+            const entry = [group, kind, representation];
+            // Shared URLs with conflicting ownership cannot establish a pair.
+            if (previous === null || (previous && (previous[0] !== group || previous[1] !== kind))) {
+              bilibiliPlayerTracks.set(url.href, null);
+            } else {
+              bilibiliPlayerTracks.set(url.href, previous || entry);
+            }
+            if (bilibiliPlayerTracks.size > 2048) bilibiliPlayerTracks.delete(bilibiliPlayerTracks.keys().next().value);
+          } catch {}
+        }
+      }
+    }
+  }
 
   function readBilibiliMediaState(script) {
     if (script.nodeName !== 'SCRIPT' || readBilibiliScripts.has(script)) return;
     const source = script.textContent || '';
-    const assignment = /^\s*(window\.__INITIAL_STATE__|const playurlSSRData)\s*=\s*(?=\{)/.exec(source);
+    const assignment = /^\s*(window\.__INITIAL_STATE__|window\.__playinfo__|const playurlSSRData)\s*=\s*(?=\{)/.exec(source);
     if (!assignment) return;
     const start = assignment[0].length;
     // Find the end of the JSON object without executing the script that follows it.
@@ -623,6 +673,8 @@
     try {
       const data = JSON.parse(source.slice(start, end + 1));
       readBilibiliScripts.add(script);
+      if (assignment[1] !== 'window.__INITIAL_STATE__') readBilibiliPlayerTracks(data);
+      if (assignment[1] === 'window.__playinfo__') return;
       if (assignment[1] === 'const playurlSSRData') {
         const cid = data.data?.result?.arc?.cid;
         const title = document.title.trim();
@@ -682,6 +734,14 @@
         url: url.href,
         titlesByCid: Array.isArray(message.cids)
           ? message.cids.flatMap((cid) => bilibiliTitlesByCid.has(cid) ? [[cid, bilibiliTitlesByCid.get(cid)]] : [])
+          : [],
+        playerTracks: Array.isArray(message.trackUrls)
+          ? message.trackUrls.flatMap(value => {
+            try {
+              const track = bilibiliPlayerTracks.get(new URL(value).href);
+              return track ? [[value, ...track]] : [];
+            } catch { return []; }
+          })
           : [],
         title: part?.textContent.trim() || heading || navigator.mediaSession?.metadata?.title?.trim() || document.title.trim(),
       });

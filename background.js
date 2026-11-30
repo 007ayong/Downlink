@@ -1747,11 +1747,10 @@ function buildGopeedBridgeUrl() {
   return chrome.runtime.getURL('gopeed-open.html');
 }
 
-async function openGopeedView(provider = 'gopeed') {
-  const isMotrix = provider === 'motrix';
-  const deepLink = isMotrix ? 'motrix://downloads/all' : buildGopeedDeepLink();
+async function openGopeedView() {
+  const deepLink = buildGopeedDeepLink();
   try {
-    const bridgeUrl = isMotrix ? chrome.runtime.getURL('gopeed-open.html?app=motrix') : buildGopeedBridgeUrl();
+    const bridgeUrl = buildGopeedBridgeUrl();
     await chrome.tabs.create({ url: bridgeUrl });
     return { ok: true, url: bridgeUrl, target: deepLink, mode: 'bridge' };
   } catch (error) {
@@ -1759,8 +1758,8 @@ async function openGopeedView(provider = 'gopeed') {
       await chrome.tabs.create({ url: deepLink });
       return { ok: true, url: deepLink, target: deepLink, mode: 'direct-fallback' };
     } catch (fallbackError) {
-      const errorMessage = fallbackError?.message || error?.message || (isMotrix ? t('cannotLaunchMotrix', undefined, '无法唤起 Motrix') : t('cannotLaunchGopeed', undefined, '无法唤起 Gopeed'));
-      notify(isMotrix ? t('cannotLaunchMotrix', undefined, '无法唤起 Motrix') : t('gopeedOpenFailed', undefined, 'Gopeed 打开失败'), errorMessage);
+      const errorMessage = fallbackError?.message || error?.message || t('cannotLaunchGopeed', undefined, '无法唤起 Gopeed');
+      notify(t('gopeedOpenFailed', undefined, 'Gopeed 打开失败'), errorMessage);
       return { ok: false, error: errorMessage };
     }
   }
@@ -1885,7 +1884,7 @@ function rayburstMergeTrackType(media = {}) {
   return '';
 }
 
-function mediaResourceToRayburstTrack(media, trackType) {
+function mediaResourceToDownloadTrack(media) {
   return {
     url: media.resourceUrl,
     filename: media.filename || '',
@@ -1893,7 +1892,6 @@ function mediaResourceToRayburstTrack(media, trackType) {
     referrer: media.referrer || media.headers?.referer || media.pageUrl || '',
     downloadPage: media.pageUrl || media.referrer || '',
     pageTitle: media.pageTitle || '',
-    rayburstTrackType: trackType,
   };
 }
 
@@ -2572,9 +2570,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         }));
         break;
       }
+      case 'ADD_MOTRIX_MEDIA_MERGE':
       case 'ADD_RAYBURST_MEDIA_COLLECTION': {
-        if (config.downloaderType !== 'motrixnext') {
-          sendResponse({ ok: false, unsupported: true, error: t('rayburstMergeOnly', undefined, '智能合并仅支持 Rayburst') });
+        const motrix = msg.type === 'ADD_MOTRIX_MEDIA_MERGE';
+        if (config.downloaderType !== (motrix ? 'motrix' : 'motrixnext')) {
+          const error = motrix
+            ? t('motrixMergeOnly', undefined, '请选择 Motrix 后再提交合并任务。')
+            : t('rayburstMergeOnly', undefined, '智能合并仅支持 Rayburst');
+          sendResponse({ ok: false, unsupported: true, error });
           break;
         }
         const ids = Array.isArray(msg.ids) ? [...new Set(msg.ids.map(String))] : [];
@@ -2588,9 +2591,29 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           sendResponse({ ok: false, unsupported: true, error: t('rayburstMergeUnrecognized', undefined, '部分所选资源无法识别为音频或视频') });
           break;
         }
+        const video = tracks.find((track) => track.type === 'video')?.media;
+        const filename = msg.filename || video?.filename || '';
+        if (motrix) {
+          const audio = tracks.find((track) => track.type === 'audio')?.media;
+          if (tracks.length !== 2 || !video || !audio || video.tabId !== audio.tabId
+            || video.resourceUrl === audio.resourceUrl) {
+            sendResponse({ ok: false, error: t('rayburstMergeSelectionHint', undefined, '请选择一条视频和一条音频') });
+            break;
+          }
+          const container = msg.format === 'mkv' ? 'mkv' : 'mp4';
+          const videoTrack = { ...mediaResourceToDownloadTrack(video), taskOrigin: 'media-sniffing' };
+          const audioTrack = { ...mediaResourceToDownloadTrack(audio), taskOrigin: 'media-sniffing' };
+          const basename = String(filename).trim().replace(/\.(mp4|mkv|webm|mov|m4v|m4s|avi|flv|ts)$/i, '');
+          sendResponse(await sendTask({
+            ...videoTrack,
+            filename: `${(basename || 'video').slice(0, 195)}.${container}`,
+            mux: { video: videoTrack, audio: audioTrack, container },
+          }));
+          break;
+        }
         sendResponse(await sendRayburstCollection(
-          tracks.map(({ media, type }) => mediaResourceToRayburstTrack(media, type)),
-          msg.filename || tracks.find((track) => track.type === 'video')?.media?.filename || '',
+          tracks.map(({ media, type }) => ({ ...mediaResourceToDownloadTrack(media), rayburstTrackType: type })),
+          filename,
           msg.format,
           msg.connectionConfig,
         ));
@@ -2870,9 +2893,19 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           sendResponse({ ok: true, ...result });
         }
         break;
-      case 'OPEN_MOTRIX_VIEW':
-        sendResponse(await openGopeedView('motrix'));
+      case 'REVEAL_MOTRIX_TASK': {
+        const task = typeof msg.gid === 'string' && Object.hasOwn(tasks, msg.gid) ? tasks[msg.gid] : null;
+        if (!sender?.url?.startsWith(chrome.runtime.getURL('')) || task?.provider !== 'motrix' || task.status !== 'complete') {
+          sendResponse({ ok: false, error: t('motrixRevealTaskUnavailable', undefined, '只能定位已完成的 Motrix 任务。') });
+          break;
+        }
+        try {
+          sendResponse(await globalThis.DownlinkMotrix.reveal(task.gid));
+        } catch (error) {
+          sendResponse({ ok: false, error: error?.message || t('motrixRevealFailed', undefined, '无法定位下载文件') });
+        }
         break;
+      }
       case 'OPEN_GOPEED_VIEW':
         sendResponse(await openGopeedView());
         break;

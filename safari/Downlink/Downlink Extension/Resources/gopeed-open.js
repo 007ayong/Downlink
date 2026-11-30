@@ -1,9 +1,8 @@
 ﻿(function initGopeedOpenPage() {
   const AUTO_CLOSE_DELAY_MS = 800;
-  const isMotrix = new URLSearchParams(window.location.search).get('app') === 'motrix';
-  const appName = isMotrix ? 'Motrix' : 'Gopeed';
-  const AUTO_CLOSE_STORAGE_KEY = isMotrix ? 'motrixBridgeAutoClose' : 'gopeedBridgeAutoClose';
-  const deepLink = isMotrix ? 'motrix://downloads/all' : 'gopeed://';
+  const appName = 'Gopeed';
+  const AUTO_CLOSE_STORAGE_KEY = 'gopeedBridgeAutoClose';
+  const deepLink = 'gopeed://';
   document.title = appName;
   document.getElementById('appName').textContent = appName;
 

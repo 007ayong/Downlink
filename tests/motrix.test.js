@@ -24,7 +24,7 @@ async function envelope(key, direction) {
     return Buffer.from(await webcrypto.subtle.decrypt(options,imported,Buffer.from(data).subarray(8)));
   };
 }
-function runtime({ badMac = false } = {}) {
+function runtime({ badMac = false, selectionKinds = ['direct'], taskReveal = false } = {}) {
   const storage = {};
   const requests = [], sockets = [], frames = [];
   const key = Buffer.alloc(32,7), id = 'test-credential', instance = 'local-motrix-instance';
@@ -67,8 +67,9 @@ function runtime({ badMac = false } = {}) {
         const request = JSON.parse((await this.read(data,false)).toString()); requests.push(request);
         if (request.id === undefined) return;
         const result = request.method === 'motrix/initialize'
-          ? {protocolVersion:'1.0',server:{runtime:'electron',name:'Motrix',version:'2.4.5'},capabilities:{progress:true,cancellation:true,selectionKinds:['direct']}}
+          ? {protocolVersion:'1.0',server:{runtime:'electron',name:'Motrix',version:'2.4.5'},capabilities:{progress:true,cancellation:true,selectionKinds,taskReveal}}
           : request.method === 'download/submit' ? {taskId:'durable-task-id'}
+          : request.method === 'task/reveal' ? {ok:true}
           : {tasks:[{id:'finished-task',status:'completed',progress:1,bytesDone:100,bytesTotal:100}],total:1};
         await this.push({jsonrpc:'2.0',id:request.id,result});
       });
@@ -193,4 +194,133 @@ test('Selecting Motrix dispatches to its adapter and never to aria2 RPC',async (
   const result=await clients.sendTask({url:'https://example.com/file.zip',filename:'file.zip'});
   assert.equal(result.gid,'app-task-id');assert.equal(submitted.url,'https://example.com/file.zip');
   assert.equal(accepted.provider,'motrix');assert.equal(accepted.trackable,true);
+});
+
+test('Motrix sniffed file keeps its signed URL and credentials without replaying playback ranges', async () => {
+  const r = runtime();
+  await r.seed();
+  const url = 'https://cdn.example.com/video.mp4?token=a%2Bb&part=1';
+  try {
+    await r.client.submit({
+      url, filename: 'video.mp4', taskOrigin: 'media-sniffing',
+      headers: { Range: 'bytes=1024-', 'if-range': '"etag"', 'if-none-match': '"etag"',
+        referer: 'https://example.com/watch', cookie: 'session=abc', authorization: 'Bearer media' },
+    });
+    const { selection } = r.requests.find(req => req.method === 'download/submit').params;
+    assert.equal(selection.kind, 'direct');
+    assert.equal(selection.primary.url, url);
+    assert.deepEqual(selection.primary.headers, {
+      referer: 'https://example.com/watch', authorization: 'Bearer media',
+    });
+    assert.equal(selection.primary.cookies[0].value, 'abc');
+  } finally {
+    r.client.disconnect();
+  }
+});
+
+test('Motrix submits sniffed HLS and DASH with the advertised stream kind', async () => {
+  const r = runtime({ selectionKinds: ['direct', 'hls', 'dash'] });
+  await r.seed();
+  try {
+    for (const [kind, extension] of [['hls', 'm3u8'], ['dash', 'mpd']]) {
+      const url = `https://cdn.example.com/manifest?type=${kind}`;
+      await r.client.submit({
+        url, filename: `video.${extension}`, streamProtocol: kind, taskOrigin: 'media-sniffing',
+        headers: { range: 'bytes=0-4095' },
+      });
+      const { selection, meta } = r.requests.at(-1).params;
+      assert.equal(selection.kind, kind);
+      assert.equal(selection.container, 'mp4');
+      assert.equal(selection.primary.url, url);
+      assert.deepEqual(selection.primary.headers, {});
+      assert.equal(meta.suggestedFilename, 'video.mp4');
+    }
+  } finally {
+    r.client.disconnect();
+  }
+});
+
+test('Motrix does not submit a sniffed stream as a file when the host lacks stream support', async () => {
+  const r = runtime();
+  await r.seed();
+  try {
+    await assert.rejects(r.client.submit({
+      url: 'https://cdn.example.com/video.m3u8', streamProtocol: 'hls', taskOrigin: 'media-sniffing',
+    }), /不支持 HLS/);
+    assert.equal(r.requests.some(req => req.method === 'download/submit'), false);
+  } finally {
+    r.client.disconnect();
+  }
+});
+
+test('Motrix submits one mux task with separately scoped video and audio resources', async () => {
+  const r = runtime({ selectionKinds: ['direct', 'mux'] });
+  await r.seed();
+  const video = {
+    url: 'https://video.example.com/track.m4s?token=1', taskOrigin: 'media-sniffing',
+    headers: { range: 'bytes=1024-', 'user-agent': 'test browser', cookie: 'v=1' },
+  };
+  const audio = {
+    url: 'https://audio.example.com/track.m4s?token=2', taskOrigin: 'media-sniffing',
+    headers: { 'if-range': '"etag"', 'user-agent': 'test browser', cookie: 'a=2' },
+  };
+  try {
+    const task = { url: video.url, filename: 'movie.mkv', mux: { video, audio, container: 'mkv' } };
+    const result = await r.client.submit(task);
+    assert.equal(result.taskId, 'durable-task-id');
+    const [request] = r.requests.filter(req => req.method === 'download/submit');
+    const { selection, meta } = request.params;
+    assert.equal(selection.kind, 'mux');
+    assert.equal(selection.container, 'mkv');
+    assert.equal(meta.suggestedFilename, 'movie.mkv');
+    assert.equal(selection.video.url, video.url);
+    assert.equal(selection.audio.url, audio.url);
+    assert.deepEqual(selection.video.headers, { 'user-agent': 'test browser' });
+    assert.deepEqual(selection.audio.headers, { 'user-agent': 'test browser' });
+    assert.equal(selection.video.cookies[0].domain, 'video.example.com');
+    assert.equal(selection.audio.cookies[0].domain, 'audio.example.com');
+
+    video.headers.authorization = 'Bearer video-only';
+    await assert.rejects(r.client.submit(task), /请求头不一致/);
+    assert.equal(r.requests.filter(req => req.method === 'download/submit').length, 1);
+  } finally {
+    r.client.disconnect();
+  }
+});
+
+test('Motrix does not submit a merge if the host lacks mux capability', async () => {
+  const r = runtime();
+  await r.seed();
+  const url = 'https://example.com/video.mp4';
+  try {
+    await assert.rejects(r.client.submit({
+      url, mux: { video: { url }, audio: { url: 'https://example.com/audio.m4a' }, container: 'mp4' },
+    }), /不支持 音视频合并/);
+    assert.equal(r.requests.some(req => req.method === 'download/submit'), false);
+  } finally {
+    r.client.disconnect();
+  }
+});
+
+
+test('Motrix reveals a completed download by task ID only when the host supports it', async () => {
+  for (const taskReveal of [false, true]) {
+    const r = runtime({ taskReveal });
+    await r.seed();
+    r.context.MotrixProtocol.MotrixClient = function () { return r.client; };
+    r.context.chrome.runtime.onMessage = { addListener() {} };
+    r.context.setInterval = () => {};
+    vm.runInNewContext(fs.readFileSync(path.join(ROOT, 'lib/background-motrix.js'), 'utf8'), r.context);
+    const bridge = r.context.BackgroundMotrix.createBridge();
+    try {
+      const result = await bridge.reveal('finished-task');
+      const requests = r.requests.filter(request => request.method === 'task/reveal');
+      assert.equal(result.ok, taskReveal);
+      assert.equal(requests.length, taskReveal ? 1 : 0);
+      if (taskReveal) assert.deepEqual(requests[0].params, { taskId: 'finished-task' });
+      else assert.match(result.error, /当前 Motrix 版本不支持/);
+    } finally {
+      r.client.disconnect();
+    }
+  }
 });

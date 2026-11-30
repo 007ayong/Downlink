@@ -163,15 +163,20 @@ export class MotrixClient {
     });
   }
 
-  async submit(task: any) {
-    await this.connect();
+  makeResource(task: any) {
     const url = new URL(task.url);
-    const magnet = url.protocol === 'magnet:' && /^magnet:\?/i.test(task.url);
-    if (!magnet && !['http:', 'https:'].includes(url.protocol)) throw new Error('Motrix 下载地址必须使用 HTTP、HTTPS 或 magnet。');
+    if (!['http:', 'https:'].includes(url.protocol)) throw new Error('Motrix 媒体地址必须使用 HTTP 或 HTTPS。');
     const headers = { ...(task.headers || {}) };
+    const sniffed = task.taskOrigin === 'media-sniffing';
     const cookies = [];
     for (const key of Object.keys(headers)) {
-      if (key.toLowerCase() !== 'cookie') continue;
+      const name = key.toLowerCase();
+      // Playback ranges and validators apply to the browser's original request.
+      if (sniffed && (name === 'range' || name.startsWith('if-') || name === 'accept-encoding')) {
+        delete headers[key];
+        continue;
+      }
+      if (name !== 'cookie') continue;
       for (const part of String(headers[key]).split(';')) {
         const index = part.indexOf('=');
         if (index < 1) continue;
@@ -180,11 +185,49 @@ export class MotrixClient {
       }
       delete headers[key];
     }
+    return { url: task.url, headers, cookies, refererPolicy: 'strict-origin-when-cross-origin' };
+  }
+
+  async submit(task: any) {
+    await this.connect();
+    const url = new URL(task.url);
+    const magnet = url.protocol === 'magnet:' && /^magnet:\?/i.test(task.url);
+    if (!magnet && !['http:', 'https:'].includes(url.protocol)) throw new Error('Motrix 下载地址必须使用 HTTP、HTTPS 或 magnet。');
+    const protocol = task.streamProtocol;
+    const stream = task.taskOrigin === 'media-sniffing' && (protocol === 'hls' || protocol === 'dash');
+    const mux = task.mux;
+    const mediaKind = mux ? 'mux' : stream ? protocol : '';
+    if (mediaKind && !this.capabilities.selectionKinds?.includes(mediaKind)) {
+      const label = mux ? '音视频合并' : `${protocol.toUpperCase()} 流媒体下载`;
+      throw new Error(`当前 Motrix 不支持 ${label}，请检查 Motrix 的 FFmpeg 设置。`);
+    }
+    let selection;
+    let suggestedFilename = task.filename || 'download';
+    if (magnet) {
+      selection = { kind: 'magnet', uri: task.url };
+    } else if (mux) {
+      const video = this.makeResource(mux.video);
+      const audio = this.makeResource(mux.audio);
+      // Some Motrix hosts use the video headers for both inputs.
+      if (new URL(video.url).origin !== new URL(audio.url).origin) {
+        const audioHeaders = new Map(Object.entries(audio.headers).map(([key, value]) => [key.toLowerCase(), value]));
+        const commonHeaders = new Set(['accept', 'accept-language', 'user-agent']);
+        const hasPrivateHeaders = Object.entries(video.headers).some(([key, value]) =>
+          !commonHeaders.has(key.toLowerCase()) && audioHeaders.get(key.toLowerCase()) !== value);
+        if (hasPrivateHeaders) throw new Error('当前音视频地址来源不同，且请求头不一致，无法安全合并。');
+      }
+      selection = { kind: 'mux', video, audio, container: mux.container };
+    } else if (stream) {
+      selection = { kind: protocol, primary: this.makeResource(task), container: 'mp4' };
+      suggestedFilename = suggestedFilename.replace(/\.(m3u8|mpd)$/i, '.mp4');
+    } else {
+      selection = { kind: 'direct', primary: this.makeResource(task) };
+    }
     return this.request('download/submit', {
       idempotencyKey: crypto.randomUUID(),
       source: { pageUrl: task.pageUrl || task.referrer || task.url, pageTitle: task.pageTitle || task.filename || '', detectedAt: Date.now() },
-      selection: magnet ? { kind: 'magnet', uri: task.url } : { kind: 'direct', primary: { url: task.url, headers, cookies, refererPolicy: 'strict-origin-when-cross-origin' } },
-      meta: { suggestedFilename: task.filename || 'download', qualityLabel: 'auto' },
+      selection,
+      meta: { suggestedFilename, qualityLabel: 'auto' },
     });
   }
 

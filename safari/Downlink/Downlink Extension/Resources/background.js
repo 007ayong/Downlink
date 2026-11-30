@@ -2663,11 +2663,10 @@ function buildGopeedBridgeUrl() {
   return chrome.runtime.getURL('gopeed-open.html');
 }
 
-async function openGopeedView(provider = 'gopeed') {
-  const isMotrix = provider === 'motrix';
-  const deepLink = isMotrix ? 'motrix://downloads/all' : buildGopeedDeepLink();
+async function openGopeedView() {
+  const deepLink = buildGopeedDeepLink();
   try {
-    const bridgeUrl = isMotrix ? chrome.runtime.getURL('gopeed-open.html?app=motrix') : buildGopeedBridgeUrl();
+    const bridgeUrl = buildGopeedBridgeUrl();
     await chrome.tabs.create({ url: bridgeUrl });
     return { ok: true, url: bridgeUrl, target: deepLink, mode: 'bridge' };
   } catch (error) {
@@ -2675,8 +2674,8 @@ async function openGopeedView(provider = 'gopeed') {
       await chrome.tabs.create({ url: deepLink });
       return { ok: true, url: deepLink, target: deepLink, mode: 'direct-fallback' };
     } catch (fallbackError) {
-      const errorMessage = fallbackError?.message || error?.message || (isMotrix ? t('cannotLaunchMotrix', undefined, '无法唤起 Motrix') : t('cannotLaunchGopeed', undefined, '无法唤起 Gopeed'));
-      notify(isMotrix ? t('cannotLaunchMotrix', undefined, '无法唤起 Motrix') : t('gopeedOpenFailed', undefined, 'Gopeed 打开失败'), errorMessage);
+      const errorMessage = fallbackError?.message || error?.message || t('cannotLaunchGopeed', undefined, '无法唤起 Gopeed');
+      notify(t('gopeedOpenFailed', undefined, 'Gopeed 打开失败'), errorMessage);
       return { ok: false, error: errorMessage };
     }
   }
@@ -3941,9 +3940,6 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           const result = await refreshAria2TrackersFromSubscriptions();
           sendResponse({ ok: true, ...result });
         }
-        break;
-      case 'OPEN_MOTRIX_VIEW':
-        sendResponse(await openGopeedView('motrix'));
         break;
       case 'OPEN_GOPEED_VIEW':
         sendResponse(await openGopeedView());
