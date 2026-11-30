@@ -2802,21 +2802,24 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         sendResponse({ ok: true });
         break;
       case 'PAUSE_TASK':
-        if (tasks[msg.gid]?.provider === 'motrix') {
-          sendResponse({ ok: false });
+      case 'RESUME_TASK': {
+        const paused = msg.type === 'PAUSE_TASK';
+        const task = tasks[msg.gid];
+        if (task?.provider === 'motrix') {
+          const allowed = paused ? task.canPause === true : task.status === 'paused';
+          if (!sender?.url?.startsWith(chrome.runtime.getURL('')) || !allowed) {
+            sendResponse({ ok: false });
+            break;
+          }
+          sendResponse(await globalThis.DownlinkMotrix.setPaused(task.gid, paused));
           break;
         }
-        if (tasks[msg.gid]?.provider === 'aria2' || !tasks[msg.gid]?.provider) await aria2Call('pause', [msg.gid]).catch(() => {});
-        sendResponse({ ok: true });
-        break;
-      case 'RESUME_TASK':
-        if (tasks[msg.gid]?.provider === 'motrix') {
-          sendResponse({ ok: false });
-          break;
+        if (task?.provider === 'aria2' || !task?.provider) {
+          await aria2Call(paused ? 'pause' : 'unpause', [msg.gid]).catch(() => {});
         }
-        if (tasks[msg.gid]?.provider === 'aria2' || !tasks[msg.gid]?.provider) await aria2Call('unpause', [msg.gid]).catch(() => {});
         sendResponse({ ok: true });
         break;
+      }
       case 'REMOVE_TASK':
         if (tasks[msg.gid]?.provider === 'motrix') {
           sendResponse({ ok: false });

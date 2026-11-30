@@ -547,6 +547,19 @@ test('task card switches Aria2 pause and resume while keeping external downloade
     assert.equal(popup.chrome._sentMessages.at(-1).gid, 'file');
   }
 
+  for (const [status, canPause, action, message] of [
+    ['active', true, 'pause', 'PAUSE_TASK'],
+    ['waiting', true, 'pause', 'PAUSE_TASK'],
+    ['paused', false, 'resume', 'RESUME_TASK'],
+  ]) {
+    popup.renderTasks({ file: { ...task, provider: 'motrix', status, canPause } }, {});
+    const [button] = taskList.children[0].querySelectorAll('[data-action]');
+    assert.equal(button.dataset.action, action);
+    button.click();
+    assert.equal(popup.chrome._sentMessages.at(-1).type, message);
+    assert.equal(popup.chrome._sentMessages.at(-1).gid, 'file');
+  }
+
   popup.renderTasks({ file: { ...task, provider: 'motrix' } }, {});
   const card = taskList.children[0];
   assert.equal(card.className, 'task-card');

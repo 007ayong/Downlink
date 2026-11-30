@@ -7337,3 +7337,25 @@ test('Only extension pages can reveal a completed tracked Motrix task', async ()
   assert.equal(result.ok, true);
   assert.deepEqual(revealed, ['done']);
 });
+
+test('Motrix pause and resume apply only to eligible tasks from extension pages', async () => {
+  const background = loadBackgroundRuntime();
+  const calls = [];
+  background.DownlinkMotrix = { async setPaused(gid, paused) {
+    calls.push([gid, paused]);
+    return { ok: true };
+  } };
+  vm.runInContext(`
+    tasks.running = { gid: 'running', provider: 'motrix', status: 'active', canPause: true };
+    tasks.finishing = { gid: 'finishing', provider: 'motrix', status: 'active', canPause: false };
+    tasks.paused = { gid: 'paused', provider: 'motrix', status: 'paused' };
+  `, background);
+  const sender = { url: background.chrome.runtime.getURL('popup.html') };
+  const control = (type, gid, origin = sender) => invokeBackgroundMessage(background, { type, gid }, origin);
+  assert.equal((await control('PAUSE_TASK', 'running', { url: 'https://example.com/' })).ok, false);
+  assert.equal((await control('PAUSE_TASK', 'finishing')).ok, false);
+  assert.equal((await control('RESUME_TASK', 'running')).ok, false);
+  assert.equal((await control('PAUSE_TASK', 'running')).ok, true);
+  assert.equal((await control('RESUME_TASK', 'paused')).ok, true);
+  assert.deepEqual(calls, [['running', true], ['paused', false]]);
+});

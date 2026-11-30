@@ -1,8 +1,9 @@
 ﻿(function (global) {
-  const METHODS = new Set(['task/list', 'stats/get']);
+  const METHODS = new Set(['task/list', 'task/pause', 'task/resume', 'stats/get']);
   function normalizeTask(task) {
     const status = { queued: 'waiting', fetching_metadata: 'active', downloading: 'active', finalizing: 'active', seeding: 'complete', completed: 'complete', paused: 'paused', error: 'error' }[task.status] || 'waiting';
     return { gid: task.id, provider: 'motrix', filename: task.name, status,
+      canPause: ['queued', 'fetching_metadata', 'downloading'].includes(task.status),
       totalLength: task.bytesTotal || 0, completedLength: task.status === 'completed' ? (task.bytesTotal ?? task.bytesDone) : task.bytesDone,
       downloadSpeed: task.speedBps || 0, filePath: task.finalPath || '', dirPath: task.saveDir || '',
       addedAt: task.createdAt, errorMessage: task.error || '', progress: task.status === 'completed' ? 1 : task.progress };
@@ -46,11 +47,21 @@
           if (!result?.taskId) throw new Error('Motrix 未确认任务，提交结果未知，请先检查 Motrix。');
           void refresh().catch(() => {});
           return { ok: true, gid: result.taskId };
-        } catch (error) { return { ok: false, error: error.message }; }
+        } catch (error) { return { ok: false, error: error.message, ...(error.actionable && { actionable: true }) }; }
       },
       async test() {
         try { await getClient().connect(); return { ok: true, mode: 'motrix', stat: await rpc('stats/get') }; }
         catch (error) { return { ok: false, mode: 'motrix', error: error.message }; }
+      },
+      async setPaused(taskId, paused) {
+        try {
+          const result = await rpc(paused ? 'task/pause' : 'task/resume', { taskId });
+          if (result?.ok !== true) return { ok: false };
+          if (refreshFlight) await refreshFlight.catch(() => {});
+          nextAttemptAt = 0;
+          await refresh().catch(() => {});
+          return { ok: true };
+        } catch (error) { return { ok: false, error: error.message }; }
       },
       async reveal(taskId) {
         try {

@@ -15,6 +15,7 @@ const popupAppT = popupAppI18n.t || ((key, substitutions, fallback = key) => {
 });
 const pendingFilenameDrafts = new Map();
 const mediaFilenameDrafts = new Map();
+const motrixTaskActionsInFlight = new Set();
 const selectedRayburstMediaIds = new Set();
 let rayburstMatchAnchorId = null;
 let rayburstAutoCompanionId = null;
@@ -583,10 +584,19 @@ function createTaskCard(task, { name, stateKey, pct, showProgress, eta, canViewI
   const actions = document.createElement('div');
   actions.className = 'task-actions';
   if (task.provider === 'motrix') {
-    if (stateKey === 'complete' && !isSafariPopupRuntime()) {
+    if (isSafariPopupRuntime()) return card;
+    if (stateKey === 'complete') {
       actions.appendChild(createTaskButton(popupAppT('revealTaskFile', undefined, '在文件管理器中显示'), 'motrix-reveal', { gid: task.gid }));
-      card.appendChild(actions);
+    } else if (stateKey === 'paused' || task.canPause === true) {
+      const paused = stateKey === 'paused';
+      const button = createTaskButton(
+        paused ? popupAppT('resumeTask', undefined, '继续') : popupAppT('pauseTask', undefined, '暂停'),
+        paused ? 'resume' : 'pause', { gid: task.gid }
+      );
+      button.disabled = motrixTaskActionsInFlight.has(task.gid);
+      actions.appendChild(button);
     }
+    if (actions.children.length) card.appendChild(actions);
     return card;
   }
   if (canViewInGopeed) actions.appendChild(createTaskButton(popupAppT('gopeedView', undefined, '在 Gopeed 中显示'), 'gopeed-view'));
@@ -1421,7 +1431,23 @@ function renderTasks(tasks, pending) {
             return;
           }
           const msgMap = { pause: 'PAUSE_TASK', resume: 'RESUME_TASK', remove: 'REMOVE_TASK' };
-          chrome.runtime.sendMessage({ type: msgMap[btn.dataset.action], gid: btn.dataset.gid });
+          const message = { type: msgMap[btn.dataset.action], gid: btn.dataset.gid };
+          if (task.provider !== 'motrix') {
+            chrome.runtime.sendMessage(message);
+            return;
+          }
+          if (motrixTaskActionsInFlight.has(task.gid)) return;
+          motrixTaskActionsInFlight.add(task.gid);
+          btn.disabled = true;
+          chrome.runtime.sendMessage(message, (res) => {
+            const error = chrome.runtime.lastError?.message || res?.error;
+            motrixTaskActionsInFlight.delete(task.gid);
+            if (error || !res?.ok) {
+              showToast(error || popupAppT('taskControlFailed', undefined, '无法更改下载任务状态'));
+            }
+            if (currentState.tasks[task.gid]) renderTasks(currentState.tasks, currentState.pending);
+            else btn.disabled = false;
+          });
         });
       });
     });

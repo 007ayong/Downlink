@@ -9,6 +9,11 @@ import { normalizePairingCode } from '../vendor/motrix-extension/src/background/
 const api = globalThis.browser ?? globalThis.chrome;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
+const MUX_COMMON_HEADERS = new Set(['accept', 'accept-language', 'user-agent']);
+const MUX_BROWSER_HEADERS = new Set([
+  'cache-control', 'connection', 'content-length', 'dnt', 'host', 'keep-alive',
+  'pragma', 'priority', 'te', 'trailer', 'transfer-encoding', 'upgrade',
+]);
 
 export class MotrixClient {
   creds = new CredentialStore();
@@ -211,10 +216,26 @@ export class MotrixClient {
       // Some Motrix hosts use the video headers for both inputs.
       if (new URL(video.url).origin !== new URL(audio.url).origin) {
         const audioHeaders = new Map(Object.entries(audio.headers).map(([key, value]) => [key.toLowerCase(), value]));
-        const commonHeaders = new Set(['accept', 'accept-language', 'user-agent']);
-        const hasPrivateHeaders = Object.entries(video.headers).some(([key, value]) =>
-          !commonHeaders.has(key.toLowerCase()) && audioHeaders.get(key.toLowerCase()) !== value);
-        if (hasPrivateHeaders) throw new Error('当前音视频地址来源不同，且请求头不一致，无法安全合并。');
+        for (const [key, value] of Object.entries(video.headers)) {
+          const name = key.toLowerCase();
+          const audioValue = audioHeaders.get(name);
+          if (MUX_COMMON_HEADERS.has(name) || audioValue === value) continue;
+          if (MUX_BROWSER_HEADERS.has(name) || name.startsWith('sec-fetch-') || name.startsWith('sec-ch-')) {
+            delete video.headers[key];
+            continue;
+          }
+          if (name === 'referer' && typeof value === 'string' && typeof audioValue === 'string') {
+            try {
+              const videoReferer = new URL(value);
+              const audioReferer = new URL(audioValue);
+              if (['http:', 'https:'].includes(videoReferer.protocol) && videoReferer.origin === audioReferer.origin) {
+                video.headers[key] = `${videoReferer.origin}/`;
+                continue;
+              }
+            } catch {}
+          }
+          throw Object.assign(new Error('音视频使用不同的 CDN，且视频请求含有无法与音频共用的请求头。'), { actionable: true });
+        }
       }
       selection = { kind: 'mux', video, audio, container: mux.container };
     } else if (stream) {

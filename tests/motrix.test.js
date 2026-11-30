@@ -69,7 +69,7 @@ function runtime({ badMac = false, selectionKinds = ['direct'], taskReveal = fal
         const result = request.method === 'motrix/initialize'
           ? {protocolVersion:'1.0',server:{runtime:'electron',name:'Motrix',version:'2.4.5'},capabilities:{progress:true,cancellation:true,selectionKinds,taskReveal}}
           : request.method === 'download/submit' ? {taskId:'durable-task-id'}
-          : request.method === 'task/reveal' ? {ok:true}
+          : ['task/reveal','task/pause','task/resume'].includes(request.method) ? {ok:true}
           : {tasks:[{id:'finished-task',status:'completed',progress:1,bytesDone:100,bytesTotal:100}],total:1};
         await this.push({jsonrpc:'2.0',id:request.id,result});
       });
@@ -258,11 +258,19 @@ test('Motrix submits one mux task with separately scoped video and audio resourc
   await r.seed();
   const video = {
     url: 'https://video.example.com/track.m4s?token=1', taskOrigin: 'media-sniffing',
-    headers: { range: 'bytes=1024-', 'user-agent': 'test browser', cookie: 'v=1' },
+    headers: {
+      range: 'bytes=1024-', 'user-agent': 'test browser', cookie: 'v=1',
+      Host: 'video.example.com', 'Sec-Fetch-Site': 'same-site', Priority: 'u=2',
+      Referer: 'https://example.com/watch?video-only=1', Origin: 'https://example.com',
+    },
   };
   const audio = {
     url: 'https://audio.example.com/track.m4s?token=2', taskOrigin: 'media-sniffing',
-    headers: { 'if-range': '"etag"', 'user-agent': 'test browser', cookie: 'a=2' },
+    headers: {
+      'if-range': '"etag"', 'user-agent': 'test browser', cookie: 'a=2',
+      host: 'audio.example.com', 'sec-fetch-site': 'cross-site', priority: 'u=4',
+      referer: 'https://example.com/watch', origin: 'https://example.com',
+    },
   };
   try {
     const task = { url: video.url, filename: 'movie.mkv', mux: { video, audio, container: 'mkv' } };
@@ -275,13 +283,19 @@ test('Motrix submits one mux task with separately scoped video and audio resourc
     assert.equal(meta.suggestedFilename, 'movie.mkv');
     assert.equal(selection.video.url, video.url);
     assert.equal(selection.audio.url, audio.url);
-    assert.deepEqual(selection.video.headers, { 'user-agent': 'test browser' });
-    assert.deepEqual(selection.audio.headers, { 'user-agent': 'test browser' });
+    assert.deepEqual(selection.video.headers, {
+      'user-agent': 'test browser', Referer: 'https://example.com/', Origin: 'https://example.com',
+    });
+    assert.deepEqual(selection.audio.headers, {
+      'user-agent': 'test browser', referer: 'https://example.com/watch', origin: 'https://example.com',
+      host: 'audio.example.com', 'sec-fetch-site': 'cross-site', priority: 'u=4',
+    });
     assert.equal(selection.video.cookies[0].domain, 'video.example.com');
     assert.equal(selection.audio.cookies[0].domain, 'audio.example.com');
 
     video.headers.authorization = 'Bearer video-only';
-    await assert.rejects(r.client.submit(task), /请求头不一致/);
+    await assert.rejects(r.client.submit(task), error =>
+      error.actionable === true && /无法与音频共用/.test(error.message));
     assert.equal(r.requests.filter(req => req.method === 'download/submit').length, 1);
   } finally {
     r.client.disconnect();
@@ -322,5 +336,25 @@ test('Motrix reveals a completed download by task ID only when the host supports
     } finally {
       r.client.disconnect();
     }
+  }
+});
+
+test('Motrix sends pause and resume with the task ID and refreshes after each acknowledgement', async () => {
+  const r = runtime();
+  await r.seed();
+  r.context.MotrixProtocol.MotrixClient = function () { return r.client; };
+  r.context.chrome.runtime.onMessage = { addListener() {} };
+  r.context.setInterval = () => {};
+  vm.runInNewContext(fs.readFileSync(path.join(ROOT, 'lib/background-motrix.js'), 'utf8'), r.context);
+  const bridge = r.context.BackgroundMotrix.createBridge();
+  try {
+    assert.equal((await bridge.setPaused('task-id', true)).ok, true);
+    assert.equal((await bridge.setPaused('task-id', false)).ok, true);
+    const operations = r.requests.filter(request => request.method.startsWith('task/'));
+    assert.deepEqual(operations.map(request => request.method), ['task/pause', 'task/list', 'task/resume', 'task/list']);
+    assert.deepEqual(operations[0].params, { taskId: 'task-id' });
+    assert.deepEqual(operations[2].params, { taskId: 'task-id' });
+  } finally {
+    r.client.disconnect();
   }
 });
