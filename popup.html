@@ -1909,8 +1909,8 @@ body:has(#panel-settings.active) .host-service-notice { display: none; }
     </div>
   </div>
   <div class="header-actions">
-    <label class="header-toggle-label" title="自动拦截下载" data-i18n-title="settingsAutoCapture">
-      <span data-i18n="headerAutoCapture">拦截</span>
+    <label class="header-toggle-label" title="控制浏览器下载接管和媒体嗅探" data-i18n-title="headerAutoCaptureTitle">
+      <span data-i18n="headerAutoCapture">启用扩展</span>
       <span class="toggle"><input type="checkbox" id="cfgAutoCapture"><span class="toggle-track"></span></span>
     </label>
   </div>
@@ -2221,6 +2221,10 @@ body:has(#panel-settings.active) .host-service-notice { display: none; }
 
   <div class="settings-group">
     <div class="settings-group-title" data-i18n="settingsCaptureGroup">拦截规则</div>
+    <div class="settings-row">
+      <label for="cfgMediaSniffingEnabled" data-i18n="settingsMediaSniffingEnabled">媒体嗅探</label>
+      <label class="toggle"><input type="checkbox" id="cfgMediaSniffingEnabled"><span class="toggle-track"></span></label>
+    </div>
     <div class="settings-row col">
       <label><span data-i18n="settingsMediaSniffingBlacklist">媒体嗅探黑名单</span> <span class="settings-sub" data-i18n="settingsMediaSniffingBlacklistSub">逗号分隔网站域名，匹配域名及其子域；输入 * 关闭所有网站的媒体嗅探</span></label>
       <div class="settings-input-action">
@@ -2244,7 +2248,7 @@ body:has(#panel-settings.active) .host-service-notice { display: none; }
     </div>
 
     <div class="settings-row shortcut-settings-row">
-      <label><span data-i18n="settingsAutoCaptureShortcut">拦截快捷键</span> <span class="settings-sub" data-i18n="settingsAutoCaptureShortcutSub">默认 Ctrl+Shift+D，可在浏览器扩展管理页中自定义</span></label>
+      <label><span data-i18n="settingsAutoCaptureShortcut">启用或关闭扩展的快捷键</span> <span class="settings-sub" data-i18n="settingsAutoCaptureShortcutSub">默认 Ctrl+Shift+D，可在浏览器扩展管理页中自定义</span></label>
       <button class="btn btn-ghost" style="flex:0 0 auto;padding:6px 14px" id="customizeShortcutBtn" data-i18n="customizeShortcut">自定义</button>
     </div>
     <div class="settings-row" data-small-download-setting>

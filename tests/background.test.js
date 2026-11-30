@@ -51,6 +51,7 @@ function createChromeStub(storedConfig = {}) {
   const throwOnDeterminingFilenameAccess = storedConfig.__throwOnDeterminingFilenameAccess;
   const storedValues = { ...storedConfig };
   delete storedValues.__syncShouldFail;
+  delete storedValues.__deferSyncConfig;
   delete storedValues.__firefoxRuntime;
   delete storedValues.__throwOnDeterminingFilenameAccess;
   delete storedValues.__activeTabs;
@@ -110,7 +111,9 @@ function createChromeStub(storedConfig = {}) {
             runtimeApi.lastError = null;
             return;
           }
-          callback?.({ ...defaults, ...storedValues });
+          const respond = () => callback?.({ ...defaults, ...storedValues });
+          if (storedConfig.__deferSyncConfig) storedConfig.__deferSyncConfig(respond);
+          else respond();
         },
         set: async () => {
           if (syncShouldFail) throw new Error('sync unavailable');
@@ -513,7 +516,7 @@ test('media sniffing unwraps an HTML resolver URL that contains an absolute HLS 
 });
 
 test('cross-origin manifest unwrapping does not forward resolver credentials', async () => {
-  const background = loadBackgroundRuntime();
+  const background = loadBackgroundRuntime({ autoCapture: true, mediaSniffingEnabled: true });
   const manager = background.__backgroundTestHooks.mediaManager;
   const wrapperUrl = 'https://resolver.example.com/m3u8/?url=https%3A%2F%2Fcdn.example.net%2Findex.m3u8';
 
@@ -548,7 +551,7 @@ test('cross-origin manifest unwrapping does not forward resolver credentials', a
 });
 
 test('media responses use their own request headers when tabs share a resource URL', async () => {
-  const background = loadBackgroundRuntime();
+  const background = loadBackgroundRuntime({ autoCapture: true, mediaSniffingEnabled: true });
   const manager = background.__backgroundTestHooks.mediaManager;
   const url = 'https://cdn.example.net/shared.mp4';
   for (const tabId of [3, 4]) {
@@ -820,7 +823,7 @@ test('a stalled HLS probe falls back to a visible sniffed resource promptly', as
 
 test('metadata header rule is cleaned up by the background when popup closes early', async () => {
   const timers = [];
-  const background = loadBackgroundRuntime({}, {
+  const background = loadBackgroundRuntime({ autoCapture: true, mediaSniffingEnabled: true }, {
     setTimeout(callback, delay) {
       const timer = { callback, delay, cleared: false };
       timers.push(timer);
@@ -906,7 +909,7 @@ test('HLS preview header rule covers same-origin playlists and segments only in 
 
 test('hover preview header rule stays active until explicitly cleared', async () => {
   const timers = [];
-  const background = loadBackgroundRuntime({}, {
+  const background = loadBackgroundRuntime({ autoCapture: true, mediaSniffingEnabled: true }, {
     setTimeout(callback, delay) {
       const timer = { callback, delay, cleared: false };
       timers.push(timer);
@@ -1078,7 +1081,7 @@ test('popup state only serializes media for the requested tab', async () => {
 });
 
 test('rapid media discoveries are coalesced into one tab-scoped update', async () => {
-  const background = loadBackgroundRuntime();
+  const background = loadBackgroundRuntime({ autoCapture: true, mediaSniffingEnabled: true });
   for (const suffix of ['one', 'two']) {
     await invokeResponseHeaders(background, {
       url: `https://cdn.example.com/${suffix}.mp4`,
@@ -6453,33 +6456,34 @@ test('config save falls back to local storage when sync storage is unavailable',
   ]);
 });
 
-test('disabling auto capture pauses active tab sniffing and shows disabled badge', async () => {
+test('the master switch suspends sniffing and restores it without altering media settings', async () => {
   const background = loadBackgroundRuntime({
     autoCapture: true,
+    mediaSniffingEnabled: true,
+    mediaSniffingBlacklist: 'blocked.example',
     __activeTabs: [{ id: 12, windowId: 3, active: true }],
   });
-
-  background.__backgroundTestHooks.mediaManager.upsertMediaResource({
-    id: 'media_12',
+  const response = {
     tabId: 12,
-    resourceUrl: 'https://cdn.example.com/video.mp4',
-    filename: 'video.mp4',
-    mime: 'video/mp4',
-  });
+    url: 'https://cdn.example.com/video.mp4',
+    statusCode: 200,
+    responseHeaders: [{ name: 'content-type', value: 'video/mp4' }],
+  };
 
-  const result = await invokeBackgroundMessage(background, {
-    type: 'SAVE_CONFIG',
-    config: {
-      autoCapture: false,
-    },
-  });
-
-  assert.equal(result.ok, true);
-  const state = await invokeBackgroundMessage(background, { type: 'GET_STATE' });
-  assert.equal(state.config.autoCapture, false);
-  assert.deepEqual(JSON.parse(JSON.stringify(state.pausedTabs)), [12]);
+  await invokeBackgroundMessage(background, { type: 'SAVE_CONFIG', config: { autoCapture: false } });
+  await invokeResponseHeaders(background, response);
+  const stoppedState = await invokeBackgroundMessage(background, { type: 'GET_STATE' });
+  assert.equal(stoppedState.config.autoCapture, false);
+  assert.equal(stoppedState.config.mediaSniffingEnabled, true);
+  assert.equal(stoppedState.config.mediaSniffingBlacklist, 'blocked.example');
+  assert.equal(stoppedState.media[12], undefined);
   assert.deepEqual(JSON.parse(JSON.stringify(background.chrome._actionCalls.setBadgeText.at(-1))), { text: '✕', tabId: 12 });
-  assert.deepEqual(JSON.parse(JSON.stringify(background.chrome._actionCalls.setBadgeBackgroundColor.at(-1))), { color: '#6b7280', tabId: 12 });
+
+  await invokeBackgroundMessage(background, { type: 'SAVE_CONFIG', config: { autoCapture: true } });
+  await invokeResponseHeaders(background, response);
+  const resumedState = await invokeBackgroundMessage(background, { type: 'GET_STATE' });
+  assert.equal(resumedState.media[12].length, 1);
+  assert.equal(resumedState.config.mediaSniffingBlacklist, 'blocked.example');
 });
 
 test('badge updates ignore the normal race when the target tab has already closed', async () => {
@@ -6526,42 +6530,104 @@ test('badge updates still report unexpected action API failures', async () => {
   assert.ok(warnings.every((args) => args[0] === '[Downlink][badge] failed to update tab badge'));
 });
 
-test('enabling auto capture resumes tabs paused by the auto capture switch', async () => {
+test('startup download handling waits for a saved disabled master switch', async () => {
+  let releaseConfig;
   const background = loadBackgroundRuntime({
-    autoCapture: true,
+    autoCapture: false,
+    mediaSniffingEnabled: true,
+    __firefoxRuntime: true,
+    __deferSyncConfig: (respond) => { releaseConfig = respond; },
+  });
+  const response = invokeResponseHeaders(background, {
+    tabId: 12,
+    type: 'main_frame',
+    url: 'https://cdn.example.com/file.zip',
+    statusCode: 200,
+    responseHeaders: [{ name: 'content-disposition', value: 'attachment; filename="file.zip"' }],
+  });
+  let completed = false;
+  response.then(() => { completed = true; });
+  await new Promise(setImmediate);
+  assert.equal(completed, false);
+
+  releaseConfig();
+  assert.deepEqual(await response, [undefined, undefined]);
+  const state = await invokeBackgroundMessage(background, { type: 'GET_STATE' });
+  assert.equal(state.config.autoCapture, false);
+  assert.equal(Object.keys(state.pending).length, 0);
+});
+
+test('media sniffing starts disabled and can be enabled separately in settings', async () => {
+  const background = loadBackgroundRuntime({
+    mediaSniffingBlacklist: 'blocked.example',
     __activeTabs: [{ id: 12, windowId: 3, active: true }],
   });
 
-  background.__backgroundTestHooks.mediaManager.upsertMediaResource({
-    id: 'media_12',
+  const response = {
     tabId: 12,
-    resourceUrl: 'https://cdn.example.com/video.mp4',
-    filename: 'video.mp4',
-    mime: 'video/mp4',
-  });
-
-  await invokeBackgroundMessage(background, {
-    type: 'SAVE_CONFIG',
-    config: {
-      autoCapture: false,
-    },
-  });
+    url: 'https://cdn.example.com/video.mp4',
+    statusCode: 200,
+    responseHeaders: [{ name: 'content-type', value: 'video/mp4' }],
+  };
+  await invokeResponseHeaders(background, response);
   const disabledState = await invokeBackgroundMessage(background, { type: 'GET_STATE' });
-  assert.deepEqual(JSON.parse(JSON.stringify(disabledState.pausedTabs)), [12]);
+  assert.equal(disabledState.config.autoCapture, true);
+  assert.equal(disabledState.config.mediaSniffingEnabled, false);
+  assert.equal(disabledState.media[12], undefined);
 
   const result = await invokeBackgroundMessage(background, {
     type: 'SAVE_CONFIG',
     config: {
       autoCapture: true,
+      mediaSniffingEnabled: true,
     },
   });
 
   assert.equal(result.ok, true);
+  await invokeResponseHeaders(background, response);
   const state = await invokeBackgroundMessage(background, { type: 'GET_STATE' });
   assert.equal(state.config.autoCapture, true);
+  assert.equal(state.config.mediaSniffingEnabled, true);
+  assert.equal(state.media[12].length, 1);
   assert.deepEqual(JSON.parse(JSON.stringify(state.pausedTabs)), []);
   assert.deepEqual(JSON.parse(JSON.stringify(background.chrome._actionCalls.setBadgeText.at(-1))), { text: '1', tabId: 12 });
   assert.deepEqual(JSON.parse(JSON.stringify(background.chrome._actionCalls.setBadgeBackgroundColor.at(-1))), { color: '#e05c2a', tabId: 12 });
+
+  await invokeBackgroundMessage(background, {
+    type: 'SAVE_CONFIG',
+    config: { mediaSniffingEnabled: false },
+  });
+  await invokeResponseHeaders(background, { ...response, url: 'https://cdn.example.com/another.mp4' });
+  const stoppedState = await invokeBackgroundMessage(background, { type: 'GET_STATE' });
+  assert.equal(stoppedState.config.mediaSniffingEnabled, false);
+  assert.equal(stoppedState.config.autoCapture, true);
+  assert.equal(stoppedState.config.mediaSniffingBlacklist, 'blocked.example');
+  assert.equal(stoppedState.media[12].length, 1);
+});
+
+test('resuming from the media panel enables sniffing only when permitted', async () => {
+  for (const [autoCapture, blacklist, canResume] of [
+    [true, 'blocked.example', true],
+    [true, 'example.com', false],
+    [true, '*', false],
+    [false, 'blocked.example', false],
+  ]) {
+    const background = loadBackgroundRuntime({
+      autoCapture,
+      mediaSniffingBlacklist: blacklist,
+      __tabsById: { 12: { id: 12, url: 'https://example.com/watch' } },
+    });
+    await invokeBackgroundMessage(background, { type: 'PAUSE_MEDIA_SNIFFING', tabId: 12 });
+    const result = await invokeBackgroundMessage(background, { type: 'RESUME_MEDIA_SNIFFING', tabId: 12 });
+    const state = await invokeBackgroundMessage(background, { type: 'GET_STATE', tabId: 12 });
+
+    assert.equal(result.ok, canResume);
+    assert.equal(state.config.mediaSniffingEnabled, canResume);
+    assert.equal(state.config.autoCapture, autoCapture);
+    assert.equal(state.config.mediaSniffingBlacklist, blacklist);
+    assert.equal(state.pausedTabs.includes(12), !canResume);
+    assert.equal(background.chrome._localStorageWrites.some((write) => write.mediaSniffingEnabled === true), canResume);
+  }
 });
 
 test('legacy disabled global media sniffing migrates to wildcard blacklist', async () => {
@@ -6590,6 +6656,7 @@ test('legacy disabled global media sniffing migrates to wildcard blacklist', asy
 test('wildcard media sniffing blacklist blocks media responses only', async () => {
   const background = loadBackgroundRuntime({
     autoCapture: true,
+    mediaSniffingEnabled: true,
     mediaSniffingBlacklist: '*',
     __activeTabs: [{ id: 12, windowId: 3, active: true }],
     __tabsById: { 12: { id: 12, windowId: 3, url: 'https://example.com/watch' } },
@@ -6630,7 +6697,7 @@ test('auto capture switch updates the badge while wildcard media sniffing blackl
   let state = await invokeBackgroundMessage(background, { type: 'GET_STATE' });
   assert.equal(state.config.autoCapture, false);
   assert.equal(state.config.mediaSniffingBlacklist, '*');
-  assert.deepEqual(JSON.parse(JSON.stringify(state.pausedTabs)), [12]);
+  assert.deepEqual(JSON.parse(JSON.stringify(state.pausedTabs)), []);
   assert.deepEqual(JSON.parse(JSON.stringify(background.chrome._actionCalls.setBadgeText.at(-1))), { text: '✕', tabId: 12 });
 
   result = await invokeBackgroundMessage(background, {
@@ -6651,6 +6718,7 @@ test('auto capture switch updates the badge while wildcard media sniffing blackl
 test('media sniffing blacklist matches configured domains and subdomains only', async () => {
   const background = loadBackgroundRuntime({
     autoCapture: true,
+    mediaSniffingEnabled: true,
     mediaSniffingBlacklist: 'x.com, youtube.com',
     __tabsById: {
       12: { id: 12, windowId: 3, url: 'https://music.youtube.com/watch?v=1' },
@@ -6675,6 +6743,7 @@ test('media sniffing blacklist matches configured domains and subdomains only', 
 test('default media sniffing blacklist includes x.com and youtube.com', async () => {
   const background = loadBackgroundRuntime({
     autoCapture: true,
+    mediaSniffingEnabled: true,
     __tabsById: {
       12: { id: 12, windowId: 3, url: 'https://x.com/user/status/1' },
     },
@@ -6768,6 +6837,7 @@ test('download interception blacklist matches the current website instead of red
 test('download interception blacklist does not block media sniffing', async () => {
   const background = loadBackgroundRuntime({
     autoCapture: true,
+    mediaSniffingEnabled: true,
     __tabsById: {
       12: { id: 12, windowId: 3, url: 'https://web.telegram.org/k/' },
     },
@@ -6827,6 +6897,7 @@ test('media sniffing blacklist does not block download interception', async () =
 test('removing a domain from media sniffing blacklist restores sniffing for that website', async () => {
   const background = loadBackgroundRuntime({
     autoCapture: true,
+    mediaSniffingEnabled: true,
     mediaSniffingBlacklist: 'youtube.com',
     __activeTabs: [{ id: 12, windowId: 3, active: true, url: 'https://www.youtube.com/watch?v=1' }],
     __tabsById: {
@@ -6959,7 +7030,7 @@ test('wildcard blacklist cannot remove only the current site', async () => {
   assert.deepEqual(JSON.parse(JSON.stringify(state.mediaBlacklistBlockedTabs)), [12]);
 });
 
-test('storage auto capture changes pause active tab sniffing and update the badge', async () => {
+test('storage download interception changes update the badge', async () => {
   const background = loadBackgroundRuntime({
     autoCapture: true,
     __activeTabs: [{ id: 12, windowId: 3, active: true }],
@@ -6978,11 +7049,11 @@ test('storage auto capture changes pause active tab sniffing and update the badg
 
   const state = await invokeBackgroundMessage(background, { type: 'GET_STATE' });
   assert.equal(state.config.autoCapture, false);
-  assert.deepEqual(JSON.parse(JSON.stringify(state.pausedTabs)), [12]);
+  assert.deepEqual(JSON.parse(JSON.stringify(state.pausedTabs)), []);
   assert.deepEqual(JSON.parse(JSON.stringify(background.chrome._actionCalls.setBadgeText.at(-1))), { text: '✕', tabId: 12 });
 });
 
-test('command toggles auto capture and keeps sniffing state in sync', async () => {
+test('command toggles download interception and its badge', async () => {
   const background = loadBackgroundRuntime({
     autoCapture: true,
     __activeTabs: [{ id: 12, windowId: 3, active: true }],
@@ -7002,7 +7073,7 @@ test('command toggles auto capture and keeps sniffing state in sync', async () =
 
   let state = await invokeBackgroundMessage(background, { type: 'GET_STATE' });
   assert.equal(state.config.autoCapture, false);
-  assert.deepEqual(JSON.parse(JSON.stringify(state.pausedTabs)), [12]);
+  assert.deepEqual(JSON.parse(JSON.stringify(state.pausedTabs)), []);
   assert.deepEqual(JSON.parse(JSON.stringify(background.chrome._actionCalls.setBadgeText.at(-1))), { text: '✕', tabId: 12 });
 
   background.chrome._listeners.commandsOnCommand('toggle-auto-capture');

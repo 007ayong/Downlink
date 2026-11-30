@@ -1763,6 +1763,12 @@ function refreshMediaCardTitles(media) {
   if (hoverItem && hoverTitle) hoverTitle.textContent = getMediaDisplayFilename(hoverItem);
 }
 
+function getSniffingOffLabel() {
+  return !currentConfig.autoCapture
+    ? popupAppT('sniffingResumeBlockedByCaptureOff', undefined, '请在顶部启用扩展后使用媒体嗅探')
+    : popupAppT('mediaSniffingOff', undefined, '媒体嗅探已关闭，点击恢复按钮即可开启');
+}
+
 function renderMedia(mediaByTab, pausedTabs = [], mediaBlacklistBlockedTabs = []) {
   const listEl = document.getElementById('mediaList');
   const emptyEl = document.getElementById('mediaEmpty');
@@ -1780,16 +1786,20 @@ function renderMedia(mediaByTab, pausedTabs = [], mediaBlacklistBlockedTabs = []
   const isBlacklistBlocked = currentTabId != null && mediaBlacklistBlockedTabs.includes(currentTabId);
   const blacklistBlockedLabel = popupAppT('mediaSniffingBlocked', undefined, '当前网站已在媒体嗅探黑名单中');
   const isPaused = currentTabId != null && pausedTabs.includes(currentTabId);
-  const isEffectivelyPaused = isPaused || isBlacklistBlocked;
+  const isSniffingOff = currentConfig.mediaSniffingEnabled !== true || !currentConfig.autoCapture;
+  const sniffingOffLabel = getSniffingOffLabel();
+  const isEffectivelyPaused = isSniffingOff || isPaused || isBlacklistBlocked;
 
   emptyEl.style.display = media.length ? 'none' : 'flex';
   if (emptyImageEl) {
-    emptyImageEl.src = isBlacklistBlocked
+    emptyImageEl.src = isBlacklistBlocked || isSniffingOff
       ? 'assets/empty-media-sniffing-disabled.png'
       : 'assets/empty-media.png';
   }
   if (isBlacklistBlocked) {
     summaryEl.textContent = blacklistBlockedLabel;
+  } else if (isSniffingOff) {
+    summaryEl.textContent = sniffingOffLabel;
   } else if (isPaused) {
     summaryEl.textContent = popupAppT('sniffingPaused', undefined, '已暂停嗅探，直播资源不再刷新');
   } else {
@@ -1805,16 +1815,17 @@ function renderMedia(mediaByTab, pausedTabs = [], mediaBlacklistBlockedTabs = []
   }
 
   if (toggleSniffingBtn) {
-    const label = isEffectivelyPaused
+    const pauseLabel = isEffectivelyPaused
       ? popupAppT('resumeSniffing', undefined, '恢复嗅探')
       : popupAppT('pauseSniffing', undefined, '暂停嗅探');
     toggleSniffingBtn.replaceChildren(getSniffingToggleIcon(isEffectivelyPaused));
-    toggleSniffingBtn.title = isBlacklistBlocked ? blacklistBlockedLabel : label;
-    toggleSniffingBtn.disabled = isBlacklistBlocked;
+    const label = isBlacklistBlocked ? blacklistBlockedLabel : (!currentConfig.autoCapture ? sniffingOffLabel : pauseLabel);
+    toggleSniffingBtn.title = label;
+    toggleSniffingBtn.disabled = isBlacklistBlocked || !currentConfig.autoCapture || currentTabId == null;
     if (typeof toggleSniffingBtn.setAttribute === 'function') {
-      toggleSniffingBtn.setAttribute('aria-label', isBlacklistBlocked ? blacklistBlockedLabel : label);
+      toggleSniffingBtn.setAttribute('aria-label', label);
     } else {
-      toggleSniffingBtn.ariaLabel = isBlacklistBlocked ? blacklistBlockedLabel : label;
+      toggleSniffingBtn.ariaLabel = label;
     }
     toggleSniffingBtn.classList.toggle('btn-primary', isEffectivelyPaused);
     toggleSniffingBtn.classList.toggle('btn-ghost', !isEffectivelyPaused);
@@ -2023,12 +2034,15 @@ function renderMedia(mediaByTab, pausedTabs = [], mediaBlacklistBlockedTabs = []
   });
 }
 
+let hasLoadedBackgroundConfig = false;
+
 function renderState(state) {
   if (state.config) {
     const nextConfig = normalizePopupConfig(state.config);
-    if (JSON.stringify(nextConfig) !== JSON.stringify(savedConfig)) {
+    if (!hasLoadedBackgroundConfig || JSON.stringify(nextConfig) !== JSON.stringify(savedConfig)) {
       applyLocaleFromConfig(nextConfig);
       loadSettings(nextConfig);
+      hasLoadedBackgroundConfig = true;
     }
   }
   hiddenTaskGids = new Set(state.hiddenTaskGids || []);
@@ -2426,16 +2440,20 @@ document.getElementById('toggleSniffingBtn').addEventListener('click', () => {
     showToast(popupAppT('sniffingResumeBlockedByBlacklist', undefined, '当前网站已在媒体嗅探黑名单中'));
     return;
   }
-  const isPaused = currentState.pausedTabs?.includes(currentTabId);
-  const msgType = isPaused ? 'RESUME_MEDIA_SNIFFING' : 'PAUSE_MEDIA_SNIFFING';
+  const shouldResume = currentConfig.mediaSniffingEnabled !== true || currentState.pausedTabs?.includes(currentTabId);
+  const msgType = shouldResume ? 'RESUME_MEDIA_SNIFFING' : 'PAUSE_MEDIA_SNIFFING';
   chrome.runtime.sendMessage({ type: msgType, tabId: currentTabId }, (res) => {
     if (res?.disabled) {
       showToast(res?.blacklisted
         ? popupAppT('sniffingResumeBlockedByBlacklist', undefined, '当前网站已在媒体嗅探黑名单中')
-        : popupAppT('sniffingResumeBlockedByCaptureOff', undefined, '请先开启拦截'));
+        : popupAppT('sniffingResumeBlockedByCaptureOff', undefined, '请在顶部启用扩展后使用媒体嗅探'));
       return;
     }
-    showToast(isPaused && res?.ok !== false
+    if (!res?.ok) {
+      showToast(popupAppT('sniffingToggleFailed', undefined, '无法更改媒体嗅探状态'));
+      return;
+    }
+    showToast(shouldResume
       ? popupAppT('sniffingResumed', undefined, '已恢复嗅探')
       : popupAppT('sniffingPausedToast', undefined, '已暂停嗅探'));
   });

@@ -294,6 +294,7 @@
         externalLauncherPort: document.getElementById('cfgLauncherPort').value.trim() || '15151',
         abDownloadSilent: document.getElementById('cfgAbDownloadSilent').checked,
         autoCapture: document.getElementById('cfgAutoCapture').checked,
+        mediaSniffingEnabled: document.getElementById('cfgMediaSniffingEnabled').checked,
         mediaSniffingBlacklist: document.getElementById('cfgMediaSniffingBlacklist').value.trim(),
         downloadInterceptionBlacklist: document.getElementById('cfgDownloadInterceptionBlacklist').value.trim(),
         captureExtensions: document.getElementById('cfgExts').value.trim(),
@@ -406,6 +407,7 @@
       setControlValue('cfgLauncherPort', normalizedCfg.externalLauncherPort || '15151');
       document.getElementById('cfgAbDownloadSilent').checked = !!normalizedCfg.abDownloadSilent;
       document.getElementById('cfgAutoCapture').checked = !!normalizedCfg.autoCapture;
+      document.getElementById('cfgMediaSniffingEnabled').checked = normalizedCfg.mediaSniffingEnabled === true;
       setControlValue('cfgMediaSniffingBlacklist', normalizedCfg.mediaSniffingBlacklist || '');
       setControlValue('cfgDownloadInterceptionBlacklist', normalizedCfg.downloadInterceptionBlacklist || '');
       setControlValue('cfgExts', normalizedCfg.captureExtensions || '');
@@ -514,7 +516,7 @@
         scheduleAutoSave(0);
       });
 
-      ['cfgAutoCapture', 'cfgAria2Silent', 'cfgAria2CustomSaveEnabled', 'cfgAbDownloadSilent', 'cfgGopeedSilent', 'cfgMotrixSilent', ...(hideSmallDownloadSettings ? [] : ['cfgSkipSmallDownloads'])].forEach((id) => {
+      ['cfgAutoCapture', 'cfgMediaSniffingEnabled', 'cfgAria2Silent', 'cfgAria2CustomSaveEnabled', 'cfgAbDownloadSilent', 'cfgGopeedSilent', 'cfgMotrixSilent', ...(hideSmallDownloadSettings ? [] : ['cfgSkipSmallDownloads'])].forEach((id) => {
         document.getElementById(id).addEventListener('change', () => scheduleAutoSave(0));
       });
 

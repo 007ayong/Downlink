@@ -46,6 +46,7 @@ const DEFAULT_CONFIG = {
   externalLauncherPath: '/start-headless-download',
   abDownloadSilent: false,
   autoCapture: true,
+  mediaSniffingEnabled: false,
   mediaSniffingBlacklist: DEFAULT_MEDIA_SNIFFING_BLACKLIST,
   mediaSniffingBlacklistOverrides: null,
   downloadInterceptionBlacklist: DEFAULT_DOWNLOAD_INTERCEPTION_BLACKLIST,
@@ -98,7 +99,6 @@ let firefoxPopupRetryTimer = null;
 let firefoxPopupRetryAttempts = 0;
 const FIREFOX_PANEL_RETRY_DELAYS_MS = [250, 500, 1000, 1500, 2000, 3000, 5000];
 let autoCaptureTogglePromise = Promise.resolve();
-const autoCapturePausedTabs = new Set();
 const mediaBlacklistBlockedTabs = new Set();
 
 const markedUrls = new Map();
@@ -620,7 +620,7 @@ function normalizeConfig(nextConfig = {}) {
 }
 
 function isMediaSniffingEnabled(nextConfig = config) {
-  return nextConfig.autoCapture !== false;
+  return Boolean(nextConfig.autoCapture) && nextConfig.mediaSniffingEnabled === true;
 }
 
 function applyLocaleFromConfig(nextConfig = config) {
@@ -1720,7 +1720,7 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
   applyLocaleFromConfig(config);
   if (changes.language || changes.downloaderType) refreshContextMenus();
   const autoCaptureChanged = changes.autoCapture && previousAutoCapture !== config.autoCapture;
-  const mediaSniffingEnabledChanged = changes.autoCapture && previousMediaSniffingEnabled !== isMediaSniffingEnabled(config);
+  const mediaSniffingEnabledChanged = previousMediaSniffingEnabled !== isMediaSniffingEnabled(config);
   if (autoCaptureChanged || mediaSniffingEnabledChanged || changes.mediaSniffingBlacklist || changes.mediaSniffingBlacklistOverrides || changes.mediaSniffing) {
     syncMediaSniffingStateForActiveTabs().then(() => {
       broadcastUpdate();
@@ -1997,13 +1997,6 @@ function getActiveTabs() {
 
 async function syncMediaSniffingStateForTab(tabId, tabUrl = '') {
   if (typeof tabId !== 'number' || tabId < 0) return;
-  if (!isMediaSniffingEnabled(config)) {
-    mediaManager.pauseSniffing(tabId);
-    autoCapturePausedTabs.add(tabId);
-  } else if (autoCapturePausedTabs.has(tabId)) {
-    mediaManager.resumeSniffing(tabId);
-    autoCapturePausedTabs.delete(tabId);
-  }
   const snapshot = tabUrl ? { url: tabUrl } : await getTabSnapshot(tabId);
   if (isMediaSniffingBlockedForUrl(snapshot.url, config)) {
     mediaBlacklistBlockedTabs.add(tabId);
@@ -2015,7 +2008,7 @@ async function syncMediaSniffingStateForTab(tabId, tabUrl = '') {
   updateActionBadgeForTab(
     tabId,
     nextState.media[tabId]?.length || 0,
-    nextState.pausedTabs.includes(tabId) || mediaBlacklistBlockedTabs.has(tabId)
+    !isMediaSniffingEnabled(config) || nextState.pausedTabs.includes(tabId) || mediaBlacklistBlockedTabs.has(tabId)
   );
 }
 
@@ -2163,12 +2156,13 @@ const responseHeaderExtraInfoSpec = isFirefoxRuntime
   : ['responseHeaders', 'extraHeaders'];
 
 chrome.webRequest.onSendHeaders.addListener(
-  (details) => {
+  async (details) => {
+    await configReady;
     if (!config.autoCapture) return;
     const headers = {};
     for (const header of details.requestHeaders || []) headers[header.name.toLowerCase()] = header.value;
     const clickIntent = getDownloadClickIntent(details.url);
-    if (details.requestId != null && details.tabId >= 0) {
+    if (isMediaSniffingEnabled() && details.requestId != null && details.tabId >= 0) {
       mediaRequestHeadersCache.set(details.requestId, {
         headers,
         tabId: details.tabId,
@@ -2194,7 +2188,8 @@ chrome.webRequest.onSendHeaders.addListener(
 );
 
 chrome.webRequest.onHeadersReceived.addListener(
-  (details) => {
+  async (details) => {
+    await configReady;
     if (!config.autoCapture) return;
 
     const contentDisposition = getResponseHeaderValue(details.responseHeaders, 'content-disposition');
@@ -2376,14 +2371,16 @@ chrome.webRequest.onHeadersReceived.addListener(
 
 chrome.webRequest.onHeadersReceived.addListener(
   async (details) => {
+    await configReady;
     if (!isMediaSniffingEnabled(config)) return;
     const tabSnapshot = await getTabSnapshot(details.tabId);
+    if (!isMediaSniffingEnabled(config)) return;
     if (isMediaSniffingBlockedForUrl(tabSnapshot.url || details.initiator || '', config)) {
       mediaBlacklistBlockedTabs.add(details.tabId);
       return;
     }
     mediaBlacklistBlockedTabs.delete(details.tabId);
-    return mediaManager.handleMediaResponse(details);
+    return mediaManager.handleMediaResponse(details, tabSnapshot);
   },
   { urls: ['<all_urls>'] },
   ['responseHeaders']
@@ -2742,16 +2739,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
       case 'PAUSE_MEDIA_SNIFFING':
         mediaManager.pauseSniffing(msg.tabId);
-        autoCapturePausedTabs.delete(msg.tabId);
         updateActionBadgeForTab(msg.tabId, mediaManager.getState().media[msg.tabId]?.length || 0, true);
         broadcastUpdate(msg.tabId);
         sendResponse({ ok: true });
         break;
       case 'RESUME_MEDIA_SNIFFING':
-        if (!isMediaSniffingEnabled(config)) {
-          await syncMediaSniffingStateForTab(msg.tabId);
-          broadcastUpdate(msg.tabId);
-          sendResponse({ ok: false, disabled: true });
+        if (!Number.isInteger(msg.tabId) || msg.tabId < 0) {
+          sendResponse({ ok: false });
           break;
         }
         await syncMediaSniffingStateForTab(msg.tabId);
@@ -2760,8 +2754,19 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           sendResponse({ ok: false, disabled: true, blacklisted: true });
           break;
         }
+        if (!config.autoCapture) {
+          sendResponse({ ok: false, disabled: true });
+          break;
+        }
+        if (config.mediaSniffingEnabled !== true) {
+          try {
+            await saveConfigAndSync({ mediaSniffingEnabled: true });
+          } catch {
+            sendResponse({ ok: false });
+            break;
+          }
+        }
         mediaManager.resumeSniffing(msg.tabId);
-        autoCapturePausedTabs.delete(msg.tabId);
         updateActionBadgeForTab(msg.tabId, mediaManager.getState().media[msg.tabId]?.length || 0, false);
         broadcastUpdate(msg.tabId);
         sendResponse({ ok: true });
@@ -2965,7 +2970,6 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
 });
 
 chrome.tabs.onRemoved.addListener((tabId) => {
-  autoCapturePausedTabs.delete(tabId);
   mediaBlacklistBlockedTabs.delete(tabId);
   mediaManager.clearTabState(tabId);
   mediaManager.clearPreviewRule(tabId);
@@ -2984,7 +2988,6 @@ chrome.tabs.onActivated.addListener(({ tabId }) => {
 chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
   if (changeInfo.status !== 'loading') return;
   mediaManager.clearTabState(tabId);
-  autoCapturePausedTabs.delete(tabId);
   mediaBlacklistBlockedTabs.delete(tabId);
   syncMediaSniffingStateForTab(tabId).then(() => broadcastUpdate()).catch(() => {});
   mediaManager.clearPreviewRule(tabId);

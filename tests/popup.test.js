@@ -749,10 +749,18 @@ test('does not auto-switch again for the same media count', () => {
   );
 });
 
+test('popup applies the default master switch on its first config update', () => {
+  const popup = loadPopupRuntime();
+  popup.renderState({ config: {} });
+
+  assert.equal(popup.document.getElementById('cfgAutoCapture').checked, true);
+  assert.equal(popup.document.getElementById('cfgMediaSniffingEnabled').checked, false);
+});
+
 test('popup auto capture switch follows background config updates', () => {
   const popup = loadPopupRuntime();
   const autoCapture = popup.document.getElementById('cfgAutoCapture');
-  autoCapture.checked = true;
+  popup.renderState({ config: { autoCapture: true, mediaSniffingEnabled: true } });
 
   popup.chrome._listeners.runtimeOnMessage({
     type: 'TASKS_UPDATE',
@@ -761,10 +769,11 @@ test('popup auto capture switch follows background config updates', () => {
     media: {},
     pausedTabs: [],
     hiddenTaskGids: [],
-    config: { autoCapture: false },
+    config: { autoCapture: false, mediaSniffingEnabled: false },
   });
 
   assert.equal(autoCapture.checked, false);
+  assert.equal(popup.document.getElementById('cfgMediaSniffingEnabled').checked, false);
 });
 
 test('tab-scoped media updates merge without dropping the current list', () => {
@@ -1713,27 +1722,29 @@ test('Safari metadata probe rejects servers that ignore the two megabyte range',
   assert.equal(result.error, 'metadata-range-oversized');
 });
 
-test('sniffing resume button shows capture-off message when resume is blocked', async () => {
+test('media panel can request resume while the sniffing setting is off', async () => {
   const popup = loadPopupRuntime({
     state: {
-      pausedTabs: [1],
+      config: { autoCapture: true, mediaSniffingEnabled: false },
     },
     messageResponses: {
-      RESUME_MEDIA_SNIFFING: { ok: false, disabled: true },
+      RESUME_MEDIA_SNIFFING: { ok: true },
     },
   });
 
   await new Promise((resolve) => setTimeout(resolve, 0));
   await new Promise((resolve) => setTimeout(resolve, 0));
 
-  popup.document.getElementById('toggleSniffingBtn').click();
+  const button = popup.document.getElementById('toggleSniffingBtn');
+  assert.equal(button.disabled, false);
+  button.click();
 
   const message = popup.chrome._sentMessages.at(-1);
   assert.deepEqual(JSON.parse(JSON.stringify(message)), {
     type: 'RESUME_MEDIA_SNIFFING',
     tabId: 1,
   });
-  assert.equal(popup.document.getElementById('toast').textContent, '请先开启拦截');
+  assert.equal(popup.document.getElementById('toast').textContent, '已恢复嗅探');
 });
 
 test('media render key changes when filename changes', () => {
@@ -1839,6 +1850,7 @@ test('aria2 test connection sends the current form config', () => {
     externalLauncherPort: '15151',
     abDownloadSilent: false,
     autoCapture: false,
+    mediaSniffingEnabled: false,
     mediaSniffingBlacklist: '',
     downloadInterceptionBlacklist: '',
     captureExtensions: '',
@@ -1897,6 +1909,7 @@ test('AB DM test connection sends the current form config', () => {
     externalLauncherPort: '17000',
     abDownloadSilent: true,
     autoCapture: false,
+    mediaSniffingEnabled: false,
     mediaSniffingBlacklist: '',
     downloadInterceptionBlacklist: '',
     captureExtensions: '',
@@ -2113,6 +2126,7 @@ test('settings controller collects every visible config field from the form', ()
     externalLauncherPort: '17000',
     abDownloadSilent: true,
     autoCapture: true,
+    mediaSniffingEnabled: false,
     mediaSniffingBlacklist: 'x.com,youtube.com',
     downloadInterceptionBlacklist: 'web.telegram.org',
     captureExtensions: 'zip,mp4',
@@ -2340,6 +2354,7 @@ test('settings load defaults keep MotrixNext port and autosave secret fields', a
     externalLauncherHost: 'legacy-host',
     externalLauncherPort: '15151',
     autoCapture: true,
+    mediaSniffingEnabled: false,
     mediaSniffingBlacklist: 'x.com,youtube.com',
     downloadInterceptionBlacklist: 'web.telegram.org',
     smallDownloadThresholdBytes: 1048576,
@@ -2435,6 +2450,7 @@ test('all editable settings fields trigger autosave on change', async () => {
   assert.equal((await applyChange('cfgExts', 'zip,mp4')).config.captureExtensions, 'zip,mp4');
   assert.equal((await applyChange('cfgSmallDownloadThresholdMb', '2')).config.smallDownloadThresholdBytes, 2 * 1024 * 1024);
   assert.equal((await applyChange('cfgAutoCapture', true, 'checked')).config.autoCapture, true);
+  assert.equal((await applyChange('cfgMediaSniffingEnabled', true, 'checked')).config.mediaSniffingEnabled, true);
   assert.equal((await applyChange('cfgMediaSniffingBlacklist', '*')).config.mediaSniffingBlacklist, '*');
   assert.equal((await applyChange('cfgDownloadInterceptionBlacklist', 'web.telegram.org')).config.downloadInterceptionBlacklist, 'web.telegram.org');
   assert.equal((await applyChange('cfgSkipSmallDownloads', true, 'checked')).config.skipSmallDownloads, true);

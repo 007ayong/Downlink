@@ -21,7 +21,7 @@
     "message": "返回上一页"
   },
   "commandToggleAutoCapture": {
-    "message": "开启/关闭自动拦截"
+    "message": "启用或关闭扩展"
   },
   "mediaResolutionUnavailable": {
     "message": "无法识别分辨率"

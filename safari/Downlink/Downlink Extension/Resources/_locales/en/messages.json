@@ -21,7 +21,7 @@
     "message": "Go back"
   },
   "commandToggleAutoCapture": {
-    "message": "Toggle automatic interception"
+    "message": "Toggle extension"
   },
   "mediaResolutionUnavailable": {
     "message": "Resolution unavailable"

@@ -50,7 +50,7 @@ It supports multiple downloaders and lets you switch between them in settings, s
 - **Header passthrough**: forward critical request headers such as Cookie, Referer, and authorization headers for downloads that rely on login state or anti-leech checks
 - **Task management**: view task lists and pending confirmations in the popup; Aria2 has a dedicated task page with progress, pause/resume, and speed limiting
 - **Error notifications and connection tests**: notify on send failures and provide basic connection detection
-- **Keyboard shortcut**: `Ctrl+Shift+D` by default (`MacCtrl+Shift+D` on macOS) to toggle automatic capture
+- **Keyboard shortcut**: `Ctrl+Shift+D` by default (`MacCtrl+Shift+D` on macOS) to toggle the extension
 
 ## Installation
 

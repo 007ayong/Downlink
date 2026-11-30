@@ -33,6 +33,7 @@ const POPUP_DEFAULT_CONFIG = {
   externalLauncherPort: '15151',
   abDownloadSilent: false,
   autoCapture: true,
+  mediaSniffingEnabled: false,
   mediaSniffingBlacklist: POPUP_DEFAULT_MEDIA_SNIFFING_BLACKLIST,
   downloadInterceptionBlacklist: POPUP_DEFAULT_DOWNLOAD_INTERCEPTION_BLACKLIST,
   captureExtensions: POPUP_DEFAULT_CAPTURE_EXTENSIONS,
