@@ -98,6 +98,10 @@ class ViewController: NSViewController, NSWindowDelegate, WKNavigationDelegate, 
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         guard let command = message.body as? String else { return }
+        if command == "close-panel" {
+            hideSetupWindow()
+            return
+        }
         if command == "quit-downlink" {
             NSApp.terminate(self)
             return

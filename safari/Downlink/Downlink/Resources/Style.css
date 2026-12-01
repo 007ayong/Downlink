@@ -20,12 +20,28 @@ button.quiet { margin: 0; font-size: 12px; }
 #toggle-service[data-running=false] { color: white; background: #2563eb; border-color: #2563eb; }
 .hint { font-size: 11px; margin-top: 10px; }
 .error { color: #b42318; overflow-wrap: anywhere; margin-top: 8px; }
-footer { font-size: 11px; line-height: 1.7; color: var(--muted); margin-top: 18px; }
 [hidden] { display: none !important; }
 @media (prefers-color-scheme: dark) { :root { --muted: #a4afc0; --card: #222936; --border: #394252; --bg: #181e28; --text: #edf1f7; } .error { color: #ff9e91; } }
 
 .login-item-option { display: flex; align-items: center; gap: 7px; margin: 0 0 6px; }
 .login-item-option input { margin: 0; }
 
-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-footer button { flex-shrink: 0; }
+footer { display: grid; gap: 12px; margin-top: 16px; }
+.panel-action { display: grid; gap: 4px; text-align: center; }
+.panel-action button {
+    width: 100%;
+    min-height: 42px;
+    margin: 0;
+    padding: 8px 12px;
+    border-radius: 10px;
+    font-weight: 600;
+}
+.panel-action p { font-size: 11px; line-height: 1.4; }
+#close-panel { border-color: #2563eb; background: transparent; color: #1d4ed8; }
+#close-panel:hover { background: #eaf0fd; }
+#quit-downlink { border-color: #c72929; background: #c72929; color: #fff; }
+#quit-downlink:hover { border-color: #b42323; background: #b42323; }
+@media (prefers-color-scheme: dark) {
+    #close-panel { border-color: #749aff; color: #a8c4ff; }
+    #close-panel:hover { background: #253451; }
+}

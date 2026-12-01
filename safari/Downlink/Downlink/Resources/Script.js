@@ -27,6 +27,9 @@ function showService(state) {
     button.disabled = false;
     button.textContent = state.running ? '停止服务' : '启动服务';
     button.dataset.running = String(state.running);
+    document.querySelector('#close-panel-description').textContent = state.running
+        ? '下载接管服务继续在后台运行。'
+        : '后台服务保持停止。';
 }
 document.querySelector('.open-preferences').addEventListener('click', () => send('open-preferences'));
 document.querySelector('#launch-at-login').addEventListener('change', ({ currentTarget }) => {
@@ -38,4 +41,5 @@ document.querySelector('#refresh').addEventListener('click', () => send('refresh
 
 document.querySelector('#login-settings').addEventListener('click', () => send('login-settings'));
 
+document.querySelector('#close-panel').addEventListener('click', () => send('close-panel'));
 document.querySelector('#quit-downlink').addEventListener('click', () => send('quit-downlink'));

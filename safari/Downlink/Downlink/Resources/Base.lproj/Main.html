@@ -16,5 +16,14 @@
 <section><div class="section-heading"><h2>后台服务</h2><span id="service-status" class="badge">检查中</span></div><p id="service-description">正在检查服务状态…</p><p id="service-error" class="error" hidden></p><button id="toggle-service" disabled>检查中…</button><p class="hint">停止服务只影响当前运行，不会修改登录时启动设置。</p></section>
 <section><div class="section-heading"><h2>登录时启动</h2></div><label class="login-item-option"><input id="launch-at-login" type="checkbox" aria-describedby="login-item-state" disabled>登录 Mac 时启动 Downlink</label><p id="login-item-state" class="login-item-state" aria-live="polite">正在检查自启动状态…</p> <button id="login-settings" hidden>打开系统登录项…</button></section>
 </main>
-<footer><p>关闭窗口后，后台服务继续运行。退出 Downlink 会停止服务。</p><button id="quit-downlink" class="quiet" type="button">退出 Downlink</button></footer>
+<footer aria-label="关闭或退出 Downlink">
+    <div class="panel-action">
+        <button id="close-panel" type="button" aria-describedby="close-panel-description">关闭此页面</button>
+        <p id="close-panel-description">关闭页面后，后台服务保持当前状态。</p>
+    </div>
+    <div class="panel-action">
+        <button id="quit-downlink" type="button" aria-describedby="quit-downlink-description">完全退出 Downlink</button>
+        <p id="quit-downlink-description">停止后台服务，卸载前请先退出。</p>
+    </div>
+</footer>
 </body></html>
