@@ -37,6 +37,7 @@ const POPUP_DEFAULT_CONFIG = {
   mediaSniffingBlacklist: POPUP_DEFAULT_MEDIA_SNIFFING_BLACKLIST,
   downloadInterceptionBlacklist: POPUP_DEFAULT_DOWNLOAD_INTERCEPTION_BLACKLIST,
   captureExtensions: POPUP_DEFAULT_CAPTURE_EXTENSIONS,
+  captureExtensionNotes: {},
   skipSmallDownloads: false,
   smallDownloadThresholdBytes: 1048576,
 };

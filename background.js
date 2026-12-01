@@ -52,6 +52,7 @@ const DEFAULT_CONFIG = {
   downloadInterceptionBlacklist: DEFAULT_DOWNLOAD_INTERCEPTION_BLACKLIST,
   downloadInterceptionBlacklistOverrides: null,
   captureExtensions: DEFAULT_CAPTURE_EXTENSIONS,
+  captureExtensionNotes: {},
   captureExtensionOverrides: null,
   captureMime: true,
   skipSmallDownloads: false,

@@ -425,6 +425,18 @@ test('Safari wildcard DNR patterns require a file extension in the URL path', ()
   assert.equal(matches('https://example.com/releases/file.zip?token=abc'), true);
 });
 
+test('Safari can remove all extension rules while keeping URL allowlist rules', () => {
+  const buildPatterns = loadSafariRedirectPatternBuilder();
+  const patterns = buildPatterns({
+    captureExtensions: '!',
+    safariDownloadAllowlist: 'cdn.example.com/File',
+  });
+  assert.equal(patterns.length, 1);
+  const allowlist = new RegExp(patterns[0].regexFilter);
+  assert.equal(allowlist.test('https://example.com/releases/file.zip'), false);
+  assert.equal(allowlist.test('https://cdn.example.com/File'), true);
+});
+
 test('Safari DNR allowlist matches opaque redirect targets and preserves the signed URL', () => {
   const buildPatterns = loadSafariRedirectPatternBuilder();
   const rules = buildPatterns({

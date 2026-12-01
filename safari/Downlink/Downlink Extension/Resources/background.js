@@ -120,6 +120,7 @@ const DEFAULT_CONFIG = {
   downloadInterceptionBlacklist: DEFAULT_DOWNLOAD_INTERCEPTION_BLACKLIST,
   downloadInterceptionBlacklistOverrides: null,
   captureExtensions: DEFAULT_CAPTURE_EXTENSIONS,
+  captureExtensionNotes: {},
   captureExtensionOverrides: null,
   safariDownloadAllowlist: globalThis.ConfigDefaults.DEFAULT_SAFARI_DOWNLOAD_ALLOWLIST,
   safariDownloadRuleOverrides: null,
@@ -641,7 +642,7 @@ function buildSafariDownloadRedirectPatterns(nextConfig = config) {
   const matchAnyExtension = !configuredExtensions.length || configuredExtensions.includes('*');
   const extensionPatterns = matchAnyExtension
     ? ['^(https?://[^/?#]+/[^?#]*\\.[a-zA-Z0-9]+(?:[?][^#]*)?)$']
-    : configuredExtensions.map((extension) => {
+    : configuredExtensions.filter((extension) => extension !== globalThis.ConfigDefaults.NO_CAPTURE_EXTENSIONS).map((extension) => {
       const escaped = extension.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       // Capture the complete URL so regexSubstitution can carry it through
       // the loopback bridge even when DNR runs before webRequest observers.

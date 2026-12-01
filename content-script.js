@@ -16,6 +16,7 @@
   }
 
   function buildCaptureExtensionPattern(value = '') {
+    if (value === globalThis.ConfigDefaults?.NO_CAPTURE_EXTENSIONS) return null;
     const exts = String(value || '')
       .split(',')
       .map((item) => item.trim().toLowerCase())

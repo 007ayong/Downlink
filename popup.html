@@ -1329,6 +1329,96 @@
     }
     .settings-input-action .settings-input.wide { margin-top: 0; }
     .settings-input-action .btn { flex: 0 0 auto; padding: 6px 12px; }
+    .capture-types-trigger {
+      flex: 1; min-width: 0; display: flex; align-items: center;
+      justify-content: space-between; padding: 0 10px;
+      cursor: pointer; font-family: inherit; font-weight: 600;
+    }
+    .capture-types-trigger:hover { background: var(--bg3); }
+    .capture-types-trigger::after {
+      content: ''; flex: 0 0 7px; height: 7px; margin: -3px 3px 0 8px;
+      border: solid var(--text-3); border-width: 0 1.5px 1.5px 0;
+      transform: rotate(45deg);
+    }
+    .capture-types-trigger[aria-expanded="true"] {
+      background: var(--accent-bg); border-color: var(--accent-bd);
+    }
+    .capture-types-trigger[aria-expanded="true"]::after {
+      margin-top: 3px; border-color: var(--accent); transform: rotate(225deg);
+    }
+    .capture-types-panel {
+      margin-top: 6px; padding: 8px;
+      border: 1px solid var(--border); border-radius: 10px;
+      background: var(--bg2); box-shadow: var(--shadow);
+    }
+    .capture-types-search { position: relative; }
+    .capture-types-search::before,
+    .capture-types-search::after {
+      content: ''; position: absolute; pointer-events: none;
+    }
+    .capture-types-search::before {
+      left: 10px; top: 9px; width: 9px; height: 9px;
+      border: 1.5px solid var(--text-3); border-radius: 50%;
+    }
+    .capture-types-search::after {
+      left: 18px; top: 18px; width: 5px; height: 1.5px;
+      border-radius: 1px; background: var(--text-3); transform: rotate(45deg);
+    }
+    .capture-types-search .settings-input {
+      margin: 0; padding-left: 29px; font-family: inherit;
+    }
+    .capture-types-list {
+      list-style: none; margin: 6px 0 0; padding: 0;
+      max-height: 160px; overflow-y: auto; overscroll-behavior: contain;
+      scrollbar-width: thin; scrollbar-gutter: stable;
+    }
+    .capture-types-list:empty { display: none; }
+    .capture-types-list li {
+      display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr) 28px;
+      align-items: center; gap: 8px; min-height: 32px;
+      padding: 0 2px 0 8px; border-radius: 5px;
+    }
+    .capture-types-list li:hover,
+    .capture-types-list li:focus-within { background: var(--bg3); }
+    .capture-types-list strong {
+      font-family: 'JetBrains Mono', monospace; font-size: 11.5px;
+      overflow-wrap: anywhere;
+    }
+    .capture-type-description {
+      color: var(--text-2); font-size: 11px;
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    .capture-types-list.blacklist-list li {
+      grid-template-columns: minmax(0, 1fr) 28px;
+      padding-block: 3px;
+    }
+    .blacklist-list strong {
+      font-weight: 500; line-height: 1.45;
+      user-select: text;
+    }
+    .blacklist-status { padding: 6px 8px 2px; }
+    .settings-row .blacklist-status[hidden] { display: none; }
+    .capture-type-note { margin-top: 6px; }
+    .capture-type-note .settings-input { font-family: inherit; }
+    .capture-type-remove, .capture-type-add {
+      border: 0; background: transparent; cursor: pointer; font: inherit;
+    }
+    .capture-type-remove {
+      min-height: 28px; padding: 0; line-height: 1;
+      color: var(--text-3); font-size: 17px;
+    }
+    .capture-type-remove:hover, .capture-type-remove:focus-visible { color: var(--accent); }
+    .capture-type-add {
+      width: 100%; min-height: 32px; margin-top: 6px; padding: 4px 8px;
+      border-radius: 6px; color: var(--accent); background: var(--accent-bg);
+      font-weight: 600; text-align: left; overflow-wrap: anywhere;
+    }
+    .capture-type-add:hover { box-shadow: inset 0 0 0 1px var(--accent-bd); }
+    .capture-types-trigger:focus-visible,
+    .capture-type-remove:focus-visible,
+    .capture-type-add:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+    .capture-types-panel #captureTypesStatus { padding: 6px 8px 2px; }
+    .capture-types-panel #captureTypesStatus[hidden] { display: none; }
     .settings-row.col { flex-direction: column; align-items: stretch; }
     .safari-download-allowlist-row:not(.settings-hidden) { display: block; }
     .safari-download-allowlist-row > summary { cursor: pointer; }
@@ -2235,24 +2325,61 @@ body:has(#panel-settings.active) .host-service-notice { display: none; }
       <label class="toggle"><input type="checkbox" id="cfgMediaSniffingEnabled"><span class="toggle-track"></span></label>
     </div>
     <div class="settings-row col">
-      <label><span data-i18n="settingsMediaSniffingBlacklist">媒体嗅探黑名单</span> <span class="settings-sub" data-i18n="settingsMediaSniffingBlacklistSub">逗号分隔网站域名，匹配域名及其子域；输入 * 关闭所有网站的媒体嗅探</span></label>
+      <label><span id="cfgMediaSniffingBlacklistLabel" data-i18n="settingsMediaSniffingBlacklist">媒体嗅探黑名单</span> <span class="settings-sub" data-i18n="settingsMediaSniffingBlacklistSub">匹配域名及其子域，加入 * 可关闭所有网站的媒体嗅探</span></label>
       <div class="settings-input-action">
-        <input class="settings-input wide" id="cfgMediaSniffingBlacklist" type="text" placeholder="x.com,youtube.com" data-i18n-placeholder="settingsMediaSniffingBlacklistPlaceholder"/>
+        <input id="cfgMediaSniffingBlacklist" type="hidden"/>
+        <button class="settings-input capture-types-trigger" id="cfgMediaSniffingBlacklistTrigger" type="button" aria-expanded="false" aria-controls="cfgMediaSniffingBlacklistPanel" aria-labelledby="cfgMediaSniffingBlacklistLabel cfgMediaSniffingBlacklistCount">
+          <span id="cfgMediaSniffingBlacklistCount"></span>
+        </button>
         <button class="btn btn-ghost" type="button" id="restoreDefaultMediaSniffingBlacklistBtn" data-i18n="restoreDefaultMediaSniffingBlacklist">恢复默认</button>
       </div>
-    </div>
-    <div class="settings-row col">
-      <label><span data-i18n="settingsDownloadInterceptionBlacklist">下载拦截黑名单</span> <span class="settings-sub" data-i18n="settingsDownloadInterceptionBlacklistSub">逗号分隔网站域名，匹配域名及其子域；命中后不接管该网站的下载</span></label>
-      <div class="settings-input-action">
-        <input class="settings-input wide" id="cfgDownloadInterceptionBlacklist" type="text" placeholder="web.telegram.org" data-i18n-placeholder="settingsDownloadInterceptionBlacklistPlaceholder"/>
-        <button class="btn btn-ghost" type="button" id="restoreDefaultDownloadInterceptionBlacklistBtn" data-i18n="restoreDefaultDownloadInterceptionBlacklist">恢复默认</button>
+      <div class="capture-types-panel" id="cfgMediaSniffingBlacklistPanel" hidden>
+        <div class="capture-types-search">
+          <input class="settings-input wide" id="cfgMediaSniffingBlacklistSearch" type="search" autocomplete="off" spellcheck="false" placeholder="搜索或添加域名" data-i18n-placeholder="settingsBlacklistSearch" aria-label="搜索或添加域名"/>
+        </div>
+        <ul class="capture-types-list blacklist-list" id="cfgMediaSniffingBlacklistList"></ul>
+        <button class="capture-type-add" id="cfgMediaSniffingBlacklistAdd" type="button" hidden></button>
+        <span class="settings-sub blacklist-status" id="cfgMediaSniffingBlacklistStatus" role="status" hidden></span>
       </div>
     </div>
     <div class="settings-row col">
-      <label><span data-i18n="settingsCaptureExtensions">拦截文件类型</span> <span class="settings-sub" data-i18n="settingsCaptureExtensionsSub">逗号分隔，输入 * 拦截所有</span></label>
+      <label><span id="cfgDownloadInterceptionBlacklistLabel" data-i18n="settingsDownloadInterceptionBlacklist">下载拦截黑名单</span> <span class="settings-sub" data-i18n="settingsDownloadInterceptionBlacklistSub">匹配域名及其子域，命中后不接管该网站的下载</span></label>
       <div class="settings-input-action">
-        <input class="settings-input wide" id="cfgExts" type="text" placeholder="zip,rar,mp4,exe..." data-i18n-placeholder="settingsCaptureExtensionsPlaceholder"/>
+        <input id="cfgDownloadInterceptionBlacklist" type="hidden"/>
+        <button class="settings-input capture-types-trigger" id="cfgDownloadInterceptionBlacklistTrigger" type="button" aria-expanded="false" aria-controls="cfgDownloadInterceptionBlacklistPanel" aria-labelledby="cfgDownloadInterceptionBlacklistLabel cfgDownloadInterceptionBlacklistCount">
+          <span id="cfgDownloadInterceptionBlacklistCount"></span>
+        </button>
+        <button class="btn btn-ghost" type="button" id="restoreDefaultDownloadInterceptionBlacklistBtn" data-i18n="restoreDefaultDownloadInterceptionBlacklist">恢复默认</button>
+      </div>
+      <div class="capture-types-panel" id="cfgDownloadInterceptionBlacklistPanel" hidden>
+        <div class="capture-types-search">
+          <input class="settings-input wide" id="cfgDownloadInterceptionBlacklistSearch" type="search" autocomplete="off" spellcheck="false" placeholder="搜索或添加域名" data-i18n-placeholder="settingsBlacklistSearch" aria-label="搜索或添加域名"/>
+        </div>
+        <ul class="capture-types-list blacklist-list" id="cfgDownloadInterceptionBlacklistList"></ul>
+        <button class="capture-type-add" id="cfgDownloadInterceptionBlacklistAdd" type="button" hidden></button>
+        <span class="settings-sub blacklist-status" id="cfgDownloadInterceptionBlacklistStatus" role="status" hidden></span>
+      </div>
+    </div>
+    <div class="settings-row col">
+      <label id="captureTypesLabel" data-i18n="settingsCaptureExtensions">拦截文件类型</label>
+      <div class="settings-input-action">
+        <input id="cfgExts" type="hidden"/>
+        <button class="settings-input capture-types-trigger" id="captureTypesTrigger" type="button" aria-expanded="false" aria-controls="captureTypesPanel" aria-labelledby="captureTypesLabel captureTypesCount">
+          <span id="captureTypesCount"></span>
+        </button>
         <button class="btn btn-ghost" type="button" id="restoreDefaultCaptureExtensionsBtn" data-i18n="restoreDefaultCaptureExtensions">恢复默认</button>
+      </div>
+      <div class="capture-types-panel" id="captureTypesPanel" hidden>
+        <div class="capture-types-search">
+          <input class="settings-input wide" id="captureTypesSearch" type="search" autocomplete="off" spellcheck="false" placeholder="搜索或添加扩展名" data-i18n-placeholder="settingsCaptureExtensionsPlaceholder" aria-label="搜索或添加扩展名"/>
+        </div>
+        <ul class="capture-types-list" id="captureTypesList"></ul>
+        <div class="capture-type-note" id="captureTypeNoteField" hidden>
+          <label for="captureTypeNote" data-i18n="settingsCaptureExtensionsNote">备注（可选，最多 14 字）</label>
+          <input class="settings-input wide" id="captureTypeNote" type="text" maxlength="14" autocomplete="off"/>
+        </div>
+        <button class="capture-type-add" id="captureTypesAdd" type="button" hidden></button>
+        <span class="settings-sub" id="captureTypesStatus" role="status" hidden></span>
       </div>
     </div>
 

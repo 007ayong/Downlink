@@ -379,6 +379,8 @@ function loadPopupSettingsRuntime(options = {}) {
   context.self = context;
   context.window = context;
 
+  const localization = fs.readFileSync(path.join(__dirname, '..', 'lib', 'i18n.js'), 'utf8');
+  vm.runInNewContext(localization, context, { filename: 'lib/i18n.js' });
   const script = fs.readFileSync(path.join(__dirname, '..', 'lib', 'popup-settings.js'), 'utf8');
   vm.runInNewContext(script, context, { filename: 'lib/popup-settings.js' });
   return { context, listenersById, sentMessages };
@@ -1875,6 +1877,7 @@ test('aria2 test connection sends the current form config', () => {
     mediaSniffingBlacklist: '',
     downloadInterceptionBlacklist: '',
     captureExtensions: '',
+    captureExtensionNotes: {},
     skipSmallDownloads: false,
     smallDownloadThresholdBytes: 1048576,
   });
@@ -1934,6 +1937,7 @@ test('AB DM test connection sends the current form config', () => {
     mediaSniffingBlacklist: '',
     downloadInterceptionBlacklist: '',
     captureExtensions: '',
+    captureExtensionNotes: {},
     skipSmallDownloads: false,
     smallDownloadThresholdBytes: 1048576,
   });
@@ -2151,6 +2155,7 @@ test('settings controller collects every visible config field from the form', ()
     mediaSniffingBlacklist: 'x.com,youtube.com',
     downloadInterceptionBlacklist: 'web.telegram.org',
     captureExtensions: 'zip,mp4',
+    captureExtensionNotes: {},
     skipSmallDownloads: true,
     smallDownloadThresholdBytes: 2.5 * 1024 * 1024,
   });
@@ -2468,18 +2473,15 @@ test('all editable settings fields trigger autosave on change', async () => {
   assert.equal((await applyChange('cfgGopeedSilent', true, 'checked')).config.gopeedSilent, true);
   assert.equal((await applyChange('cfgMotrixSilent', true, 'checked')).config.motrixSilent, true);
   assert.equal((await applyChange('cfgLauncherPort', '17000')).config.externalLauncherPort, '17000');
-  assert.equal((await applyChange('cfgExts', 'zip,mp4')).config.captureExtensions, 'zip,mp4');
   assert.equal((await applyChange('cfgSmallDownloadThresholdMb', '2')).config.smallDownloadThresholdBytes, 2 * 1024 * 1024);
   assert.equal((await applyChange('cfgAutoCapture', true, 'checked')).config.autoCapture, true);
   assert.equal((await applyChange('cfgMediaSniffingEnabled', true, 'checked')).config.mediaSniffingEnabled, true);
-  assert.equal((await applyChange('cfgMediaSniffingBlacklist', '*')).config.mediaSniffingBlacklist, '*');
-  assert.equal((await applyChange('cfgDownloadInterceptionBlacklist', 'web.telegram.org')).config.downloadInterceptionBlacklist, 'web.telegram.org');
   assert.equal((await applyChange('cfgSkipSmallDownloads', true, 'checked')).config.skipSmallDownloads, true);
   assert.equal((await applyChange('cfgAbDownloadSilent', true, 'checked')).config.abDownloadSilent, true);
 });
 
-test('restore default buttons fill defaults and autosave', async () => {
-  const { context, sentMessages } = loadPopupSettingsRuntime();
+test('file types can be searched, added, removed and reset alongside the blacklists', async () => {
+  const { context, listenersById, sentMessages } = loadPopupSettingsRuntime();
   const extensionDefaults = 'zip,rar,7z,exe,esd';
   const mediaDefaults = 'x.com,youtube.com';
   const interceptionDefaults = 'web.telegram.org';
@@ -2511,11 +2513,81 @@ test('restore default buttons fill defaults and autosave', async () => {
   assert.equal(context.document.getElementById('cfgExts').value, extensionDefaults);
   assert.equal(sentMessages.at(-1).config.captureExtensions, extensionDefaults);
 
+  const search = context.document.getElementById('captureTypesSearch');
+  const list = context.document.getElementById('captureTypesList');
+  const add = context.document.getElementById('captureTypesAdd');
+  const searchFor = (value) => {
+    search.value = value;
+    for (const handler of listenersById.get('captureTypesSearch').input) handler();
+  };
+
+  searchFor('.ZIP');
+  assert.equal(list.children.length, 1);
+  assert.equal(list.children[0].children[1].textContent, 'ZIP 压缩包');
+  assert.equal(add.hidden, true);
+
+  searchFor('.WEBP');
+  assert.equal(list.children.length, 0);
+  assert.equal(add.hidden, false);
+  add.click();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(sentMessages.at(-1).config.captureExtensions, extensionDefaults + ',webp');
+
+  const note = context.document.getElementById('captureTypeNote');
+  const noteField = context.document.getElementById('captureTypeNoteField');
+  assert.equal(noteField.hidden, true);
+  searchFor('foo');
+  assert.equal(noteField.hidden, false);
+  note.maxLength = 14;
+  note.value = '项目备份文件按日期归档自动保存';
+  const savedNote = '项目备份文件按日期归档自动保';
+  add.click();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(sentMessages.at(-1).config.captureExtensionNotes.foo, savedNote);
+  controller.loadSettings(sentMessages.at(-1).config);
+
+  searchFor('项目备份');
+  assert.equal(list.children.length, 1);
+  assert.equal(list.children[0].children[1].textContent, savedNote);
+  list.children[0].children[2].click();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(sentMessages.at(-1).config.captureExtensionNotes.foo, undefined);
+
+  const configField = context.document.getElementById('cfgExts');
+  configField.value = 'zip';
+  searchFor('');
+  list.children[0].children[2].click();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(sentMessages.at(-1).config.captureExtensions, '!');
+  assert.equal(list.children.length, 0);
+
+  configField.value = '';
+  searchFor('*');
+  assert.equal(list.children.length, 1);
+  assert.equal(add.hidden, true);
+
+
   context.document.getElementById('cfgMediaSniffingBlacklist').value = '*';
   context.document.getElementById('restoreDefaultMediaSniffingBlacklistBtn').click();
   await new Promise((resolve) => setTimeout(resolve, 0));
 
   assert.equal(context.document.getElementById('cfgMediaSniffingBlacklist').value, mediaDefaults);
+  assert.equal(sentMessages.at(-1).config.mediaSniffingBlacklist, mediaDefaults);
+
+  const searchBlacklist = (id, value) => {
+    context.document.getElementById(id + 'Search').value = value;
+    for (const handler of listenersById.get(id + 'Search').input) handler();
+  };
+  const mediaId = 'cfgMediaSniffingBlacklist';
+  searchBlacklist(mediaId, '*');
+  context.document.getElementById(mediaId + 'Add').click();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(sentMessages.at(-1).config.mediaSniffingBlacklist, mediaDefaults + ',*');
+  searchBlacklist(mediaId, '*');
+  const mediaList = context.document.getElementById(mediaId + 'List');
+  assert.equal(mediaList.children[0].children[0].textContent, '所有网站');
+  mediaList.children[0].children[1].click();
+  await new Promise((resolve) => setTimeout(resolve, 0));
   assert.equal(sentMessages.at(-1).config.mediaSniffingBlacklist, mediaDefaults);
 
   context.document.getElementById('cfgDownloadInterceptionBlacklist').value = 'example.com';
@@ -2524,6 +2596,21 @@ test('restore default buttons fill defaults and autosave', async () => {
 
   assert.equal(context.document.getElementById('cfgDownloadInterceptionBlacklist').value, interceptionDefaults);
   assert.equal(sentMessages.at(-1).config.downloadInterceptionBlacklist, interceptionDefaults);
+
+  const downloadId = 'cfgDownloadInterceptionBlacklist';
+  const longDomain = 'long-download-subdomain.internal-files.example.com';
+  searchBlacklist(downloadId, 'https://' + longDomain.toUpperCase() + '/files/a,b?label=x;y');
+  const addDomain = context.document.getElementById(downloadId + 'Add');
+  assert.equal(addDomain.hidden, false);
+  addDomain.click();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(sentMessages.at(-1).config.downloadInterceptionBlacklist, interceptionDefaults + ',' + longDomain);
+
+  searchBlacklist(downloadId, longDomain);
+  assert.equal(addDomain.hidden, true);
+  const downloadList = context.document.getElementById(downloadId + 'List');
+  assert.equal(downloadList.children.length, 1);
+  assert.equal(downloadList.children[0].children[0].textContent, longDomain);
 });
 
 
