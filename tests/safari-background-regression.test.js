@@ -119,7 +119,7 @@ test('Safari sends local downloader HTTP requests through the native loopback br
 function loadSafariRedirectPatternBuilder() {
   const source = readSafariBackground();
   const functionSource = source.slice(
-    source.indexOf('function buildSafariDownloadRedirectPatterns'),
+    source.indexOf('let appSafariRules;'),
     source.indexOf('function isSafariDnrDownloadCandidate')
   );
   const context = { ConfigDefaults: require('../lib/config-defaults.js') };
@@ -414,6 +414,23 @@ test('Safari queues session-rule mutations and avoids reinstalling unchanged red
   assert.equal(reads, 1);
 });
 
+test('Safari merges online rules with migrated or panel-managed site rules', () => {
+  const source = readSafariBackground();
+  const ConfigDefaults = require('../lib/config-defaults.js');
+  const context = { ConfigDefaults };
+  const code = source.slice(source.indexOf('let appSafariRules;'), source.indexOf('async function refreshAppSafariRules'));
+  vm.runInNewContext(code + '; this.effectiveRules = effectiveSafariRules; this.setAppRules = (rules) => { appSafariRules = rules; };', context);
+  const legacy = { safariDownloadAllowlist: 'local.example/download' };
+  assert.equal(context.effectiveRules(legacy), legacy.safariDownloadAllowlist);
+  const rules = ['remote.example/download', 'download.winapps.cc/download/'];
+  context.setAppRules({ rules });
+  assert.equal(context.effectiveRules(legacy), 'remote.example/download, local.example/download');
+  context.setAppRules({ rules, localRules: 'panel.example/download' });
+  assert.equal(context.effectiveRules(legacy), 'remote.example/download, panel.example/download');
+  context.setAppRules({ rules: [], localRules: '' });
+  assert.equal(context.effectiveRules(legacy), '');
+});
+
 test('Safari wildcard DNR patterns require a file extension in the URL path', () => {
   const buildPatterns = loadSafariRedirectPatternBuilder();
   const patterns = buildPatterns({ captureExtensions: '*' }).map(({ regexFilter }) => new RegExp(regexFilter, 'i'));
@@ -484,7 +501,7 @@ test('Safari resolves allowlisted filenames from headers and defers opaque names
     responseHeadersCache: new Map(),
     writeProbeLog() {},
   };
-  const code = source.slice(source.indexOf('function isSafariDownloadAllowlisted'), source.indexOf('function isSafariDnrDownloadCandidate'))
+  const code = source.slice(source.indexOf('let appSafariRules;'), source.indexOf('function isSafariDnrDownloadCandidate'))
     + source.slice(source.indexOf('function normalizeSourceFilename'), source.indexOf('function rememberDownloadClickIntent'))
     + source.slice(source.indexOf('function preferredUrlFilename'), source.indexOf('function getResponseHeaderValue'))
     + source.slice(source.indexOf('async function resolveSafariDownloadMetadata'), source.indexOf('function captureSafariUrlDirectly'));

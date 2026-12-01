@@ -17,9 +17,9 @@ function showService(state) {
     const status = document.querySelector('#service-status');
     status.textContent = state.running ? '运行中' : (state.error ? '启动失败' : '已停止');
     status.dataset.state = state.running ? 'ok' : 'warning';
-    document.querySelector('#service-description').textContent = state.running
-        ? '本地桥接已就绪。关闭此窗口后，服务仍会在后台运行。'
-        : 'Safari 下载接管可能不可用。启动服务后，可在插件中重新检测连接。';
+    const description = document.querySelector('#service-description');
+    description.hidden = state.running;
+    description.textContent = state.running ? '' : '启动服务后可恢复 Safari 下载接管。';
     const error = document.querySelector('#service-error');
     error.hidden = !state.error;
     error.textContent = state.error;
@@ -43,3 +43,188 @@ document.querySelector('#login-settings').addEventListener('click', () => send('
 
 document.querySelector('#close-panel').addEventListener('click', () => send('close-panel'));
 document.querySelector('#quit-downlink').addEventListener('click', () => send('quit-downlink'));
+
+
+const ruleSource = document.querySelector('#rule-source');
+const localRulesPanel = document.querySelector('.local-rules');
+const ruleSearch = document.querySelector('#rule-search');
+const ruleList = document.querySelector('#local-rule-list');
+const resetRules = document.querySelector('#reset-rules');
+const addRule = document.querySelector('#add-rule');
+const localRuleFeedback = document.querySelector('#local-rule-feedback');
+let draftRules = [];
+let localRequestSequence = 0;
+let pendingLocalRequest = '';
+
+const ruleIconPaths = {
+    edit: 'M4 13l-1 4 4-1L16 7l-3-3-9 9z M11.5 5.5l3 3',
+    delete: 'M3 5h14 M7 5V3h6v2 M5 5l1 12h8l1-12 M8 8v6 M12 8v6',
+    confirm: 'M4 10l4 4 8-8',
+    cancel: 'M5 5l10 10 M15 5L5 15'
+};
+
+function ruleIconButton(icon, label, action) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'rule-icon rule-icon-' + icon;
+    button.title = label;
+    button.setAttribute('aria-label', label);
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('viewBox', '0 0 20 20');
+    svg.setAttribute('aria-hidden', 'true');
+    const path = document.createElementNS(ns, 'path');
+    path.setAttribute('d', ruleIconPaths[icon]);
+    svg.append(path);
+    button.append(svg);
+    button.addEventListener('click', action);
+    return button;
+}
+
+function normalizeLocalRule(value) {
+    const rule = value.trim();
+    const host = /^(?:https?:\/\/)?[a-z0-9.-]+(?::[0-9]+)?(?=\/?$)/i.exec(rule);
+    return host ? host[0] + '/*/' : rule;
+}
+
+function isValidLocalRule(query) {
+    return new TextEncoder().encode(query).length <= 512
+        && /^(?:https?:\/\/)?[a-z0-9.-]+(?::[0-9]+)?\/[^\s?#,\\]+(?:\?[^\s&=#*,]+=[^\s&#*,]*)?$/i.test(query)
+        && query.split('?')[0].split('/').every((part) => !part.includes('*') || part === '*');
+}
+
+function editLocalRule(row, rule) {
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.value = rule;
+    input.spellcheck = false;
+    input.setAttribute('aria-label', '编辑规则');
+    input.setAttribute('data-rule-edit', '');
+    const finish = () => {
+        renderLocalRules();
+        ruleSearch.focus();
+    };
+    const confirm = () => {
+        const value = normalizeLocalRule(input.value);
+        if (!isValidLocalRule(value) || (value !== rule && draftRules.includes(value))) {
+            input.focus();
+            return;
+        }
+        draftRules = draftRules.map((item) => item === rule ? value : item);
+        finish();
+        if (value !== rule) persistLocalRules();
+    };
+    const accept = ruleIconButton('confirm', '确认修改', confirm);
+    const validate = () => {
+        const value = normalizeLocalRule(input.value);
+        accept.disabled = !isValidLocalRule(value) || (value !== rule && draftRules.includes(value));
+    };
+    input.addEventListener('input', validate);
+    input.addEventListener('keydown', (event) => {
+        if (event.isComposing) return;
+        if (event.key === 'Enter') confirm();
+        if (event.key === 'Escape') finish();
+    });
+    row.replaceChildren(input, accept, ruleIconButton('cancel', '取消编辑', finish));
+    validate();
+    input.focus();
+    input.select();
+}
+
+function renderLocalRules() {
+    const query = ruleSearch.value.trim();
+    const matches = draftRules.filter((rule) => rule.toLowerCase().includes(query.toLowerCase()));
+    ruleList.replaceChildren();
+    for (const rule of matches) {
+        const row = document.createElement('li');
+        const name = document.createElement('span');
+        name.textContent = rule;
+        const edit = ruleIconButton('edit', '编辑 ' + rule, () => {
+            renderLocalRules();
+            const currentRow = ruleList.children[matches.indexOf(rule)];
+            editLocalRule(currentRow, rule);
+        });
+        const remove = ruleIconButton('delete', '删除 ' + rule, () => {
+            draftRules = draftRules.filter((item) => item !== rule);
+            renderLocalRules();
+            persistLocalRules();
+            ruleSearch.focus();
+        });
+        edit.disabled = remove.disabled = resetRules.disabled;
+        row.append(name, edit, remove);
+        ruleList.append(row);
+    }
+    document.querySelector('#local-rule-count').textContent = draftRules.length + ' 条';
+    document.querySelector('#local-rule-empty').textContent = matches.length
+        ? '' : (query ? '没有匹配的规则' : '暂无本地规则');
+}
+
+function showLocalRuleFeedback(message, error = false) {
+    localRuleFeedback.textContent = message;
+    localRuleFeedback.classList.toggle('error', error);
+}
+
+function persistLocalRules(command = 'save-rules') {
+    pendingLocalRequest = String(++localRequestSequence);
+    showLocalRuleFeedback('正在保存…');
+    send({ command, rules: draftRules.join(', '), localRequest: pendingLocalRequest });
+}
+
+function showRules(state) {
+    if (state.localRequest && state.localRequest === pendingLocalRequest) {
+        pendingLocalRequest = '';
+        resetRules.disabled = ruleSearch.disabled = addRule.disabled = false;
+        showLocalRuleFeedback(state.status, state.localError === 'true');
+    }
+    if (!pendingLocalRequest && (!state.localRequest || state.localRequest === String(localRequestSequence))) {
+        const rules = [...new Set(state.rules.split(/[,\n]/).map((rule) => rule.trim()).filter(Boolean))];
+        if (rules.join(', ') !== draftRules.join(', ') || !ruleList.querySelector('[data-rule-edit]')) {
+            draftRules = rules;
+            renderLocalRules();
+        }
+    }
+    if (!ruleSource.dataset.edited) ruleSource.value = state.source;
+    const status = state.localRequest ? '' : state.status;
+    document.querySelector('#rule-status').textContent = [status, state.version && '在线版本 ' + state.version].filter(Boolean).join(' · ');
+}
+
+ruleSearch.addEventListener('input', () => {
+    showLocalRuleFeedback('');
+    renderLocalRules();
+});
+document.querySelector('#rule-search-form').addEventListener('submit', (event) => {
+    event.preventDefault();
+    const rule = normalizeLocalRule(ruleSearch.value);
+    let error = '';
+    if (!isValidLocalRule(rule)) {
+        error = '请输入域名或域名与路径，例如 example.com/download/（最多 512 字节）。';
+    } else if (draftRules.includes(rule)) {
+        error = '这条规则已存在。';
+    } else if (draftRules.length >= 32) {
+        error = '最多可添加 32 条本地规则。';
+    }
+    showLocalRuleFeedback(error, Boolean(error));
+    if (error) {
+        ruleSearch.focus();
+        return;
+    }
+    draftRules.push(rule);
+    ruleSearch.value = '';
+    renderLocalRules();
+    persistLocalRules();
+    ruleSearch.focus();
+});
+ruleSource.addEventListener('input', () => { ruleSource.dataset.edited = 'true'; });
+resetRules.addEventListener('click', () => {
+    ruleSearch.value = '';
+    resetRules.disabled = ruleSearch.disabled = addRule.disabled = true;
+    renderLocalRules();
+    persistLocalRules('reset-rules');
+});
+document.querySelector('#sync-rules').addEventListener('click', () => {
+    send({ command: 'sync-rules', source: ruleSource.value });
+});
+localRulesPanel.addEventListener('toggle', () => {
+    if (localRulesPanel.open) send('read-rules');
+});
+renderLocalRules();

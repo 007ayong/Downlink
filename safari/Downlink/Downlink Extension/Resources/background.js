@@ -634,6 +634,39 @@ function isBrowserLocalDownloadUrl(url = '') {
   }
 }
 
+let appSafariRules;
+let publishedSafariRules;
+
+function effectiveSafariRules(nextConfig = config) {
+  const defaults = globalThis.ConfigDefaults;
+  const baseline = defaults.DEFAULT_SAFARI_DOWNLOAD_ALLOWLIST;
+  const local = appSafariRules?.localRules ?? nextConfig.safariDownloadAllowlist ?? baseline;
+  if (!appSafariRules?.rules?.length) return local;
+  const overrides = defaults.getSafariDownloadRuleOverrides(local, baseline);
+  return defaults.resolveSafariDownloadRules(local, overrides, [baseline, ...appSafariRules.rules].join(', '));
+}
+
+async function refreshAppSafariRules() {
+  const initialRules = config.safariDownloadAllowlist;
+  const response = await Promise.race([
+    sendSafariNativeMessage({ type: 'GET_SAFARI_RULES', initialRules }),
+    new Promise((resolve) => setTimeout(resolve, 1500)),
+  ]).catch(() => undefined);
+  if (response && typeof response === 'object') {
+    const defaults = globalThis.ConfigDefaults;
+    const valid = (rule) => typeof rule === 'string' && defaults.buildSafariDownloadAllowlistPatterns(rule).length === 1;
+    appSafariRules = {
+      localRules: typeof response.localRules === 'string' ? response.localRules.split(/[,\n]/).map((rule) => rule.trim()).filter(valid).join(', ') : undefined,
+      rules: Array.isArray(response.rules) ? response.rules.filter(valid) : [],
+    };
+  }
+  const rules = effectiveSafariRules();
+  if (rules !== publishedSafariRules) {
+    await storageSet(chrome.storage.local, { effectiveSafariDownloadRules: rules });
+    publishedSafariRules = rules;
+  }
+}
+
 function buildSafariDownloadRedirectPatterns(nextConfig = config) {
   const configuredExtensions = String(nextConfig.captureExtensions || '')
     .split(',')
@@ -648,7 +681,7 @@ function buildSafariDownloadRedirectPatterns(nextConfig = config) {
       // the loopback bridge even when DNR runs before webRequest observers.
       return `^(https?://[^/?#]+/[^?#]*\\.${escaped}(?:[?][^#]*)?)$`;
     });
-  const allowlistPatterns = globalThis.ConfigDefaults.buildSafariDownloadAllowlistPatterns(nextConfig.safariDownloadAllowlist);
+  const allowlistPatterns = globalThis.ConfigDefaults.buildSafariDownloadAllowlistPatterns(effectiveSafariRules(nextConfig));
   return [
     ...extensionPatterns.map((regexFilter) => ({ regexFilter, isUrlFilterCaseSensitive: false })),
     ...allowlistPatterns.map((regexFilter) => ({ regexFilter, isUrlFilterCaseSensitive: true })),
@@ -656,7 +689,7 @@ function buildSafariDownloadRedirectPatterns(nextConfig = config) {
 }
 
 function isSafariDownloadAllowlisted(url) {
-  const allowlist = globalThis.ConfigDefaults.buildSafariDownloadAllowlistPatterns(config.safariDownloadAllowlist);
+  const allowlist = globalThis.ConfigDefaults.buildSafariDownloadAllowlistPatterns(effectiveSafariRules());
   return allowlist.some((pattern) => new RegExp(pattern).test(url));
 }
 
@@ -1000,11 +1033,17 @@ function ensureSafariLocalBridge({ force = false } = {}) {
 function startSafariLocalBridgeKeepalive() {
   if (safariLocalBridgeKeepaliveTimer) return;
   safariLocalBridgeKeepaliveTimer = setInterval(async () => {
-    if (!config.autoCapture || safariBridgeKeepalivePending) return;
+    if (safariBridgeKeepalivePending) return;
     safariBridgeKeepalivePending = true;
     try {
-      await ensureSafariLocalBridge({ force: true });
-      await installSafariDownloadRedirectRules({ useCachedBridge: true });
+      // Failure to publish rules to content scripts must not prevent DNR refresh.
+      await refreshAppSafariRules().catch(() => {});
+      if (config.autoCapture) {
+        await ensureSafariLocalBridge({ force: true });
+        await installSafariDownloadRedirectRules({ useCachedBridge: true });
+      }
+    } catch {
+      // The next tick retries rule synchronization.
     } finally {
       safariBridgeKeepalivePending = false;
     }
@@ -2459,8 +2498,9 @@ const configReady = new Promise((resolve) => {
 });
 configReady.then(refreshContextMenus);
 
-configReady.then(() => {
+configReady.then(async () => {
   startSafariLocalBridgeKeepalive();
+  await refreshAppSafariRules().catch(() => {});
   return installSafariDownloadRedirectRules();
 }).catch(() => {});
 
@@ -2614,7 +2654,7 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
   const previousMediaSniffingEnabled = isMediaSniffingEnabled(config);
   const previousAutoCapture = config.autoCapture;
   for (const key in changes) {
-    if (key === CONFIG_STORAGE_AREA_KEY) continue;
+    if (key === CONFIG_STORAGE_AREA_KEY || key === 'effectiveSafariDownloadRules') continue;
     config[key] = changes[key].newValue;
   }
   config = normalizeConfig(config);

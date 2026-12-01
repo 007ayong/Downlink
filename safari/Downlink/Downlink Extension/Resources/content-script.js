@@ -5,6 +5,7 @@
   let captureExtensionPattern = buildCaptureExtensionPattern(defaultCaptureExtensions);
   let storedCaptureExtensions;
   let safariAllowlistPatterns = [];
+  let effectiveSafariRules;
   let activeConfigStorageArea = '';
 
   function isSafariExtensionRuntime() {
@@ -44,7 +45,7 @@
   function applySafariDownloadAllowlist(value, overrides) {
     if (!isSafariExtensionRuntime()) return;
     const defaults = globalThis.ConfigDefaults;
-    const rules = defaults?.resolveSafariDownloadRules(value, overrides);
+    const rules = effectiveSafariRules ?? defaults?.resolveSafariDownloadRules(value, overrides);
     const patterns = defaults?.buildSafariDownloadAllowlistPatterns(rules) || [];
     safariAllowlistPatterns = patterns.map((pattern) => new RegExp(pattern));
   }
@@ -94,6 +95,7 @@
       localStored = await getStoredConfig(chrome.storage.local, null);
     } catch {}
 
+    effectiveSafariRules = localStored.effectiveSafariDownloadRules;
     const localHasConfig = Object.prototype.hasOwnProperty.call(localStored, 'captureExtensions');
     if (localStored?.[configStorageAreaKey] === 'local') {
       activeConfigStorageArea = 'local';
@@ -387,6 +389,10 @@
 
   loadStoredCaptureSettings().catch(() => applyCaptureExtensions(defaultCaptureExtensions));
   chrome.storage.onChanged?.addListener?.((changes, areaName) => {
+    if (areaName === 'local' && changes.effectiveSafariDownloadRules) {
+      effectiveSafariRules = changes.effectiveSafariDownloadRules.newValue;
+      applySafariDownloadAllowlist();
+    }
     if (areaName && !['sync', 'local'].includes(areaName)) return;
     if (areaName === 'local' && Object.prototype.hasOwnProperty.call(changes || {}, configStorageAreaKey)) {
       const nextArea = changes[configStorageAreaKey]?.newValue;

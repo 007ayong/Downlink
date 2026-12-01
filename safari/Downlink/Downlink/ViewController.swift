@@ -19,7 +19,81 @@ class ViewController: NSViewController, NSWindowDelegate, WKNavigationDelegate, 
     private var safariStatusQueryInFlight = false
     private var lastSafariExtensionEnabled: Bool?
 
+    private let sharedRules = UserDefaults(suiteName: "62XL762G8S.cc.winapps.downlink.rules")
+    private var ruleSyncInFlight = false
+    private var ruleSyncTimer: Timer?
+
+    private struct RuleFeed: Decodable {
+        let schemaVersion: Int
+        let version: String
+        let rules: [String]
+    }
+
+    private func showRules(_ status: String = "", localRequest: String = "", localError: Bool = false) {
+        let snapshot = sharedRules?.dictionary(forKey: "remoteRuleSnapshot")
+        let state: [String: String] = [
+            "source": sharedRules?.string(forKey: "ruleFeedURL") ?? "",
+            "rules": sharedRules?.string(forKey: "localRules") ?? sharedRules?.string(forKey: "initialRules") ?? "",
+            "version": snapshot?["version"] as? String ?? "",
+            "status": status,
+            "localRequest": localRequest,
+            "localError": localError ? "true" : "false"
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: state),
+              let json = String(data: data, encoding: .utf8) else { return }
+        webView.evaluateJavaScript("showRules(\(json))", completionHandler: nil)
+    }
+
+    private func validRule(_ rule: String) -> Bool {
+        guard rule.utf8.count <= 512,
+              rule.range(of: #"^(?:(?:https?)://)?[a-zA-Z0-9.-]+(?::[0-9]+)?/[^\s?#,\\]+(?:\?[^\s&=#*,]+=[^\s&#*,]*)?$"#, options: [.regularExpression, .caseInsensitive]) != nil else { return false }
+        let path = rule.split(separator: "?", maxSplits: 1)[0]
+        return path.split(separator: "/").allSatisfy { !$0.contains("*") || $0 == "*" }
+    }
+
+    @objc private func syncRules() {
+        guard !ruleSyncInFlight, let shared = sharedRules,
+              let source = shared.string(forKey: "ruleFeedURL"),
+              let url = URL(string: source) else { return }
+        ruleSyncInFlight = true
+        showRules("正在同步…")
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
+        let snapshot = shared.dictionary(forKey: "remoteRuleSnapshot")
+        if snapshot?["source"] as? String == source, let etag = snapshot?["etag"] as? String, !etag.isEmpty {
+            request.setValue(etag, forHTTPHeaderField: "If-None-Match")
+        }
+        URLSession.shared.dataTask(with: request) { [weak self] data, response, _ in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.ruleSyncInFlight = false
+                guard shared.string(forKey: "ruleFeedURL") == source else {
+                    self.syncRules()
+                    return
+                }
+                if let http = response as? HTTPURLResponse, http.url?.scheme == "https" {
+                    if http.statusCode == 304, snapshot?["source"] as? String == source {
+                        self.showRules("已是最新规则")
+                        return
+                    }
+                    if http.statusCode == 200, let data = data, data.count <= 32_768,
+                       let feed = try? JSONDecoder().decode(RuleFeed.self, from: data),
+                       feed.schemaVersion == 1, !feed.version.isEmpty, feed.version.utf8.count <= 64,
+                       feed.rules.count <= 32, feed.rules.allSatisfy(self.validRule) {
+                        shared.set([
+                            "source": source, "version": feed.version, "rules": feed.rules,
+                            "etag": http.allHeaderFields.first { String(describing: $0.key).lowercased() == "etag" }?.value as? String ?? ""
+                        ], forKey: "remoteRuleSnapshot")
+                        self.showRules("在线规则已同步")
+                        return
+                    }
+                }
+                self.showRules("同步失败，继续使用上次有效规则")
+            }
+        }.resume()
+    }
+
     deinit {
+        ruleSyncTimer?.invalidate()
         NotificationCenter.default.removeObserver(self)
     }
 
@@ -54,11 +128,17 @@ class ViewController: NSViewController, NSWindowDelegate, WKNavigationDelegate, 
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         refreshDashboard()
+        syncRules()
+        ruleSyncTimer?.invalidate()
+        ruleSyncTimer = Timer.scheduledTimer(withTimeInterval: 3600, repeats: true) { [weak self] _ in
+            self?.syncRules()
+        }
     }
 
     @objc private func refreshDashboard() {
         guard isViewLoaded else { return }
         refreshLoginItemState()
+        showRules()
         guard !safariStatusQueryInFlight else { return }
         safariStatusQueryInFlight = true
         querySafariExtensionStatus(retriesRemaining: 2)
@@ -97,6 +177,43 @@ class ViewController: NSViewController, NSWindowDelegate, WKNavigationDelegate, 
     }
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        if let payload = message.body as? [String: String] {
+            let localRequest = payload["localRequest"] ?? ""
+            guard let shared = sharedRules else {
+                showRules("共享规则存储不可用", localRequest: localRequest, localError: true)
+                return
+            }
+            if payload["command"] == "save-rules", let text = payload["rules"] {
+                let rules = text.components(separatedBy: CharacterSet(charactersIn: ",\n"))
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+                guard rules.count <= 32, rules.allSatisfy(validRule) else {
+                    showRules("请检查规则格式，每组最多 32 条", localRequest: localRequest, localError: true)
+                    return
+                }
+                shared.set(rules.joined(separator: ", "), forKey: "localRules")
+                showRules("本地规则已保存", localRequest: localRequest)
+            } else if payload["command"] == "sync-rules", let text = payload["source"] {
+                let source = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if source.isEmpty {
+                    shared.removeObject(forKey: "ruleFeedURL")
+                    shared.removeObject(forKey: "remoteRuleSnapshot")
+                    showRules("已停用在线规则")
+                    return
+                }
+                guard let url = URLComponents(string: source), url.scheme == "https",
+                      let host = url.host, !host.isEmpty, url.user == nil, url.password == nil,
+                      url.fragment == nil, url.url != nil else {
+                    showRules("请输入有效的 HTTPS 规则地址")
+                    return
+                }
+                shared.set(source, forKey: "ruleFeedURL")
+                syncRules()
+            } else if payload["command"] == "reset-rules" {
+                shared.removeObject(forKey: "localRules")
+                showRules("已恢复原有规则", localRequest: localRequest)
+            }
+            return
+        }
         guard let command = message.body as? String else { return }
         if command == "close-panel" {
             hideSetupWindow()
@@ -119,6 +236,7 @@ class ViewController: NSViewController, NSWindowDelegate, WKNavigationDelegate, 
             return
         }
         if command == "refresh" { refreshDashboard(); return }
+        if command == "read-rules" { showRules(); return }
         if command == "login-settings" {
             if #available(macOS 13.0, *) { SMAppService.openSystemSettingsLoginItems() }
             return

@@ -63,6 +63,20 @@ class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
             message = request?.userInfo?["message"]
         }
 
+        if let payload = message as? [String: Any], payload["type"] as? String == "GET_SAFARI_RULES" {
+            guard let shared = UserDefaults(suiteName: "62XL762G8S.cc.winapps.downlink.rules") else {
+                complete(context, reply: [:])
+                return
+            }
+            if shared.string(forKey: "initialRules") == nil, let initial = payload["initialRules"] as? String {
+                shared.set(initial, forKey: "initialRules")
+            }
+            var reply = shared.dictionary(forKey: "remoteRuleSnapshot") ?? [:]
+            reply["localRules"] = shared.string(forKey: "localRules")
+            complete(context, reply: reply)
+            return
+        }
+
         os_log(.default, "Received message from browser.runtime.sendNativeMessage: %@ (profile: %@)", String(describing: message), profile?.uuidString ?? "none")
 
         if let payload = message as? [String: Any], payload["type"] as? String == "HOST_SERVICE_STATUS" {

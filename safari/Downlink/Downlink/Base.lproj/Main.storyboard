@@ -50,6 +50,33 @@
                                     </items>
                                 </menu>
                             </menuItem>
+                            <menuItem title="Edit" id="edit-menu-item">
+                                <modifierMask key="keyEquivalentModifierMask"/>
+                                <menu key="submenu" title="Edit" id="edit-menu">
+                                    <items>
+                                        <menuItem title="Cut" keyEquivalent="x" id="edit-x">
+                                            <connections>
+                                                <action selector="cut:" target="Ady-hI-5gd" id="edit-action-x"/>
+                                            </connections>
+                                        </menuItem>
+                                        <menuItem title="Copy" keyEquivalent="c" id="edit-c">
+                                            <connections>
+                                                <action selector="copy:" target="Ady-hI-5gd" id="edit-action-c"/>
+                                            </connections>
+                                        </menuItem>
+                                        <menuItem title="Paste" keyEquivalent="v" id="edit-v">
+                                            <connections>
+                                                <action selector="paste:" target="Ady-hI-5gd" id="edit-action-v"/>
+                                            </connections>
+                                        </menuItem>
+                                        <menuItem title="Select All" keyEquivalent="a" id="edit-a">
+                                            <connections>
+                                                <action selector="selectAll:" target="Ady-hI-5gd" id="edit-action-a"/>
+                                            </connections>
+                                        </menuItem>
+                                    </items>
+                                </menu>
+                            </menuItem>
                             <menuItem title="Help" id="wpr-3q-Mcd">
                                 <modifierMask key="keyEquivalentModifierMask"/>
                                 <menu key="submenu" title="Help" systemMenu="help" id="F2S-fz-NVQ">

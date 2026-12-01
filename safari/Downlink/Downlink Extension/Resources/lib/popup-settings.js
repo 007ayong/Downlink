@@ -12,7 +12,6 @@
       defaultMediaSniffingBlacklist = 'x.com,youtube.com',
       defaultDownloadInterceptionBlacklist = 'web.telegram.org',
       hideSmallDownloadSettings = false,
-      showSafariDownloadAllowlist = false,
       getCurrentConfig,
       setCurrentConfig,
       getSavedConfig = getCurrentConfig,
@@ -514,9 +513,6 @@
         downloadInterceptionBlacklist: document.getElementById('cfgDownloadInterceptionBlacklist').value.trim(),
         captureExtensions: captureTypes.value.trim(),
         captureExtensionNotes: Object.fromEntries(captureExtensionNotes),
-        ...(showSafariDownloadAllowlist ? {
-          safariDownloadAllowlist: document.getElementById('cfgSafariDownloadAllowlist')?.value.trim() || '',
-        } : {}),
         ...(hideSmallDownloadSettings ? {} : {
           skipSmallDownloads: document.getElementById('cfgSkipSmallDownloads').checked,
           smallDownloadThresholdBytes: Math.max(0.1, Number.parseFloat(document.getElementById('cfgSmallDownloadThresholdMb').value) || 1) * 1024 * 1024,
@@ -630,9 +626,6 @@
       captureExtensionNotes = new Map(Object.entries(normalizedCfg.captureExtensionNotes || {})
         .filter(([extension, note]) => /^[a-z0-9]+$/.test(extension) && typeof note === 'string' && note.trim())
         .map(([extension, note]) => [extension, note.trim().slice(0, 60)]));
-      if (showSafariDownloadAllowlist && document.getElementById('cfgSafariDownloadAllowlist')) {
-        setControlValue('cfgSafariDownloadAllowlist', normalizedCfg.safariDownloadAllowlist || '');
-      }
       if (!hideSmallDownloadSettings) {
         document.getElementById('cfgSkipSmallDownloads').checked = !!normalizedCfg.skipSmallDownloads;
         setControlValue('cfgSmallDownloadThresholdMb', ((Number(normalizedCfg.smallDownloadThresholdBytes) || 1048576) / 1024 / 1024).toString());
@@ -676,7 +669,6 @@
         'cfgGopeedApi',
         'cfgGopeedToken',
         'cfgLauncherPort',
-        ...(showSafariDownloadAllowlist ? ['cfgSafariDownloadAllowlist'] : []),
         ...(hideSmallDownloadSettings ? [] : ['cfgSmallDownloadThresholdMb']),
       ].forEach((id) => {
         const el = document.getElementById(id);
@@ -801,12 +793,6 @@
         saveCaptureTypes(defaultCaptureExtensions.split(',').filter(Boolean));
       });
 
-      if (showSafariDownloadAllowlist) {
-        document.getElementById('restoreDefaultSafariDownloadAllowlistBtn')?.addEventListener('click', () => {
-          setControlValue('cfgSafariDownloadAllowlist', global.ConfigDefaults.DEFAULT_SAFARI_DOWNLOAD_ALLOWLIST);
-          scheduleAutoSave(0);
-        });
-      }
 
       blacklistEditors.forEach((editor) => editor.bind());
 

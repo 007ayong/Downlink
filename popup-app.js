@@ -1251,9 +1251,6 @@ function updateSettingsVisibility(type = currentConfig.downloaderType) {
   document.querySelectorAll('.shortcut-settings-row').forEach((el) => {
     el.classList.toggle('settings-hidden', isSafariPopupRuntime());
   });
-  document.querySelectorAll('.safari-download-allowlist-row').forEach((el) => {
-    el.classList.toggle('settings-hidden', !isSafariPopupRuntime());
-  });
   document.querySelectorAll('.downloader-config-group').forEach((el) => {
     el.classList.toggle('settings-hidden', !(isAria2 || isAbDownload || isGopeed || (type === 'motrix' && !isSafari)));
   });
@@ -2171,7 +2168,6 @@ const settingsController = popupSettings.createSettingsController({
   defaultMediaSniffingBlacklist: POPUP_DEFAULT_MEDIA_SNIFFING_BLACKLIST,
   defaultDownloadInterceptionBlacklist: POPUP_DEFAULT_DOWNLOAD_INTERCEPTION_BLACKLIST,
   hideSmallDownloadSettings: isSafariPopupRuntime(),
-  showSafariDownloadAllowlist: isSafariPopupRuntime(),
   getCurrentConfig: () => currentConfig,
   setCurrentConfig: (next) => { currentConfig = next; },
   getSavedConfig: () => savedConfig,

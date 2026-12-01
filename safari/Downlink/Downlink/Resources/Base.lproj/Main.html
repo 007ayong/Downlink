@@ -9,12 +9,59 @@
 <title>Downlink 控制面板</title>
 </head>
 <body>
-<header><img src="../Icon.png" width="52" height="52" alt=""><div><h1>Downlink</h1><p>Safari 下载助手 · 控制面板</p></div><button id="refresh" class="quiet">刷新状态</button></header>
-<p class="intro">扩展负责浏览器内的操作，后台服务为 Safari 下载接管提供本地桥接。两者配合使用。</p>
+<header>
+  <img src="../Icon.png" width="40" height="40" alt="">
+  <div><h1>Downlink</h1><p>Safari 下载助手</p></div>
+  <button id="refresh" class="quiet" type="button">刷新状态</button>
+</header>
 <main>
-<section><div class="section-heading"><h2>Safari 扩展</h2><span id="extension-status" class="badge">检查中</span></div><p>在网页中捕获下载、发现媒体，并发送到你选择的下载器。</p><button class="open-preferences">打开 Safari 扩展设置…</button></section>
-<section><div class="section-heading"><h2>后台服务</h2><span id="service-status" class="badge">检查中</span></div><p id="service-description">正在检查服务状态…</p><p id="service-error" class="error" hidden></p><button id="toggle-service" disabled>检查中…</button><p class="hint">停止服务只影响当前运行，不会修改登录时启动设置。</p></section>
-<section><div class="section-heading"><h2>登录时启动</h2></div><label class="login-item-option"><input id="launch-at-login" type="checkbox" aria-describedby="login-item-state" disabled>登录 Mac 时启动 Downlink</label><p id="login-item-state" class="login-item-state" aria-live="polite">正在检查自启动状态…</p> <button id="login-settings" hidden>打开系统登录项…</button></section>
+<section class="status-card" aria-label="运行状态">
+  <div class="status-row">
+    <h2>Safari 扩展</h2>
+    <span id="extension-status" class="badge" aria-live="polite">检查中</span>
+    <button class="open-preferences quiet" type="button" aria-label="打开 Safari 扩展设置">扩展设置</button>
+  </div>
+  <div class="status-row">
+    <h2>后台服务</h2>
+    <span id="service-status" class="badge" aria-live="polite">检查中</span>
+    <button id="toggle-service" class="quiet" type="button" disabled>检查中…</button>
+    <p id="service-description" class="service-feedback hint" hidden></p>
+    <p id="service-error" class="service-feedback error" role="status" hidden></p>
+  </div>
+  <div class="status-row login-row">
+    <label for="launch-at-login">登录时启动</label>
+    <p id="login-item-state" class="login-item-state" aria-live="polite">检查中…</p>
+    <input id="launch-at-login" type="checkbox" aria-describedby="login-item-state" disabled>
+    <button id="login-settings" class="quiet" type="button" hidden>打开系统登录项…</button>
+  </div>
+</section>
+<section class="rules-card" aria-labelledby="rules-heading">
+  <h2 id="rules-heading">Safari 下载接管规则</h2>
+  <p class="hint">适用于没有文件后缀的 HTTP(S) 下载地址。</p>
+  <label class="field-label" for="rule-source">在线规则地址</label>
+  <div class="source-row">
+    <input id="rule-source" type="url" placeholder="https://example.com/safari-rules.json" spellcheck="false">
+    <button id="sync-rules" class="quiet" type="button">保存并同步</button>
+  </div>
+  <p class="hint">清空地址并保存可停用在线规则。</p>
+  <p id="rule-status" role="status"></p>
+  <details class="local-rules">
+    <summary><span>本地规则</span><span id="local-rule-count" class="rule-count"></span></summary>
+    <div class="rule-editor">
+      <form id="rule-search-form">
+        <input id="rule-search" type="search" aria-label="搜索或添加规则" placeholder="搜索或输入域名、路径" aria-describedby="local-rule-feedback" autocomplete="off" spellcheck="false">
+        <button id="add-rule" class="rule-icon" type="submit" title="添加本地规则" aria-label="添加本地规则">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v12M4 10h12"></path></svg>
+        </button>
+      </form>
+      <ul id="local-rule-list" aria-label="本地规则列表"></ul>
+      <p id="local-rule-empty" class="hint"></p>
+      <p id="local-rule-feedback" role="status"></p>
+    </div>
+    <p class="hint">输入纯域名可匹配该域名下所有非根路径，也可输入 example.com/download/ 限定路径。</p>
+    <button id="reset-rules" type="button">恢复原有规则</button>
+  </details>
+</section>
 </main>
 <footer aria-label="关闭或退出 Downlink">
     <div class="panel-action">

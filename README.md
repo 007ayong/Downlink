@@ -141,6 +141,19 @@ Safari 工程位于 `safari/Downlink/Downlink.xcodeproj`，构建产物目录为
 
 宿主控制面板分别显示 Safari 扩展、后台服务和登录时启动状态。可在窗口内停止或启动后台服务；停止不会改变登录项设置。Safari 弹窗会显示后台连接状态，无法连接时提示启动方法，并支持重新检测。
 
+在 macOS App 控制面板展开「Safari 下载接管规则」，可编辑无文件后缀的 HTTP(S) 站点规则，或设置 HTTPS 在线规则地址。旧版插件的规则会在 Safari 扩展运行后显示在面板中。App 运行时每小时检查更新，也可手动同步。服务器可用 `ETag` 避免重复传输，更新下载或校验失败时继续使用上一次成功同步的规则。
+
+在线规则源使用 UTF-8 JSON，`schemaVersion` 固定为 `1`，`version` 由发布者指定，`rules` 最多包含 32 条域名和路径规则。发布新版 JSON 即可更新已配置此规则源的客户端。需要撤回规则时，使用新版本号重新发布上一份规则。
+
+```json
+{
+  "schemaVersion": 1,
+  "version": "2026.12.01",
+  "rules": ["downloads.example.com/releases/"]
+}
+```
+
+
 发布时可通过 `DOWNLINK_INSTALLER_SIGN_IDENTITY` 指定 Developer ID Installer 证书签署安装包；未设置时生成未签名安装包，供本地验证使用。安装包签名独立于 App 签名，公开分发还需完成相应公证流程。
 
 ## 脚本
