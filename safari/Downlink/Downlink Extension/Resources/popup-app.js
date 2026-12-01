@@ -533,6 +533,8 @@ function createPendingCard(item, { filename, canForceSingleThread }) {
 function createTaskCard(task, { name, stateKey, pct, showProgress, eta, canViewInGopeed }) {
   const card = document.createElement('div');
   card.className = 'task-card';
+  const hasMotrixActions = task.provider === 'motrix' && !isSafariPopupRuntime();
+  if (hasMotrixActions) card.classList.add('task-card--motrix');
 
   const top = document.createElement('div');
   top.className = 'task-top';
@@ -577,14 +579,19 @@ function createTaskCard(task, { name, stateKey, pct, showProgress, eta, canViewI
     const meta = document.createElement('div');
     meta.className = 'task-meta';
     meta.appendChild(createTextElement('span', 'task-size', size));
-    if (details.length) meta.appendChild(createTextElement('span', 'task-details', details.join(' · ')));
+    if (details.length) {
+      const description = details.join(' · ');
+      const detail = createTextElement('span', 'task-details', description);
+      if (hasMotrixActions) detail.title = description;
+      meta.appendChild(detail);
+    }
     card.appendChild(meta);
   }
 
   const actions = document.createElement('div');
   actions.className = 'task-actions';
   if (task.provider === 'motrix') {
-    if (isSafariPopupRuntime()) return card;
+    if (!hasMotrixActions) return card;
     if (stateKey === 'complete') {
       actions.appendChild(createTaskButton(popupAppT('revealTaskFile', undefined, '在文件管理器中显示'), 'motrix-reveal', { gid: task.gid }));
     } else if (stateKey === 'paused' || task.canPause === true) {
@@ -596,7 +603,7 @@ function createTaskCard(task, { name, stateKey, pct, showProgress, eta, canViewI
       button.disabled = motrixTaskActionsInFlight.has(task.gid);
       actions.appendChild(button);
     }
-    if (actions.children.length) card.appendChild(actions);
+    if (showProgress) card.appendChild(actions);
     return card;
   }
   if (canViewInGopeed) actions.appendChild(createTaskButton(popupAppT('gopeedView', undefined, '在 Gopeed 中显示'), 'gopeed-view'));

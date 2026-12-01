@@ -707,6 +707,15 @@
     }
     .task-size { flex-shrink: 0; }
     .task-details { text-align: right; overflow-wrap: anywhere; }
+    .task-card--motrix .task-meta {
+      line-height: 16px;
+      white-space: nowrap;
+    }
+    .task-card--motrix .task-details {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
     .task-state {
       font-size: 10.5px;
       font-weight: 500;
@@ -741,6 +750,8 @@
       gap: 4px;
       margin-top: 6px;
     }
+    .task-card--motrix .task-actions { min-height: 26px; }
+    .task-card--motrix .task-actions .task-btn { line-height: 16px; }
     .task-actions .task-btn {
       flex: none;
       min-height: 26px;
