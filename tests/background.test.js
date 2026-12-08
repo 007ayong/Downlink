@@ -7410,3 +7410,26 @@ for (const firefox of [false, true]) {
     }
   });
 }
+
+test('repeat generic Bilibili m4s response keeps the known track type', async () => {
+  const background = loadBackgroundRuntime();
+  const manager = background.__backgroundTestHooks.mediaManager;
+  const url = 'https://upos-sz-estghw.bilivideo.com/upgcxcode/34/59/43708255934/43708255934-1-30080.m4s?fixture=1';
+  for (const [tabId, kind] of [[3, 'video'], [4, 'audio']]) {
+    const respond = (statusCode, mime) => manager.handleMediaResponse({
+      url, tabId, frameId: 0, statusCode,
+      responseHeaders: [{ name: 'content-type', value: mime }],
+    }, { url: 'https://www.bilibili.com/video/example' });
+    const track = () => manager.getState().media[tabId][0];
+    await respond(200, 'application/octet-stream');
+    assert.equal(track().kind, 'media');
+    await respond(200, kind + '/mp4');
+    assert.equal(track().kind, kind);
+    await respond(206, 'application/octet-stream');
+    assert.equal(track().kind, kind);
+    await respond(200, 'application/octet-stream');
+    assert.equal(track().kind, kind);
+    assert.equal(track().mime, kind + '/mp4');
+    assert.equal(manager.getState().media[tabId].length, 1);
+  }
+});
