@@ -43,6 +43,7 @@
       ],
       "js": [
         "lib/config-defaults.js",
+        "lib/archive-volumes.js",
         "content-script.js"
       ],
       "run_at": "document_start",

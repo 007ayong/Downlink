@@ -1384,6 +1384,7 @@
       font-family: 'JetBrains Mono', monospace; font-size: 11.5px;
       overflow-wrap: anywhere;
     }
+    .capture-type-volume[aria-disabled="true"] .capture-type-description { color: var(--text-3); }
     .capture-type-description {
       color: var(--text-2); font-size: 11px;
       overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
@@ -2391,6 +2392,7 @@ body:has(#panel-settings.active) .host-service-notice { display: none; }
 
   <script src="filename-logic.js"></script>
   <script src="lib/config-defaults.js"></script>
+  <script src="lib/archive-volumes.js"></script>
   <script src="lib/aria2-rpc.js"></script>
   <script src="lib/i18n.js"></script>
   <script src="lib/popup-ui.js"></script>

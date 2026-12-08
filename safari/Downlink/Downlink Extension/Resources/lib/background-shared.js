@@ -351,7 +351,8 @@
     const filenameExt = extOf(filename);
     if (exts.includes('*')) return Boolean(urlExt || filenameExt);
     if (!exts.length) return Boolean(urlExt || filenameExt);
-    return exts.includes(urlExt) || exts.includes(filenameExt);
+    return exts.includes(urlExt) || exts.includes(filenameExt) ||
+      Boolean(global.ArchiveVolumes?.matchesFilename(filename, exts) || global.ArchiveVolumes?.matchesUrl(url, exts));
   }
 
   function shouldCaptureByMime(config = {}, mime, url = '', filename = '') {

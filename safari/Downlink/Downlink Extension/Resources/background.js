@@ -675,15 +675,17 @@ function buildSafariDownloadRedirectPatterns(nextConfig = config) {
   const matchAnyExtension = !configuredExtensions.length || configuredExtensions.includes('*');
   const extensionPatterns = matchAnyExtension
     ? ['^(https?://[^/?#]+/[^?#]*\\.[a-zA-Z0-9]+(?:[?][^#]*)?)$']
-    : configuredExtensions.filter((extension) => extension !== globalThis.ConfigDefaults.NO_CAPTURE_EXTENSIONS).map((extension) => {
+    : configuredExtensions.filter((extension) => extension !== globalThis.ConfigDefaults.NO_CAPTURE_EXTENSIONS && !extension.startsWith('@volume-')).map((extension) => {
       const escaped = extension.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
       // Capture the complete URL so regexSubstitution can carry it through
       // the loopback bridge even when DNR runs before webRequest observers.
       return `^(https?://[^/?#]+/[^?#]*\\.${escaped}(?:[?][^#]*)?)$`;
     });
+  const volumePatterns = matchAnyExtension ? [] : (globalThis.ArchiveVolumes?.suffixPatterns(configuredExtensions) || [])
+    .map((pattern) => `^(https?://[^/?#]+/(?:[^?#]*/)?[^/?#]+${pattern}(?:[?][^#]*)?)$`);
   const allowlistPatterns = globalThis.ConfigDefaults.buildSafariDownloadAllowlistPatterns(effectiveSafariRules(nextConfig));
   return [
-    ...extensionPatterns.map((regexFilter) => ({ regexFilter, isUrlFilterCaseSensitive: false })),
+    ...[...extensionPatterns, ...volumePatterns].map((regexFilter) => ({ regexFilter, isUrlFilterCaseSensitive: false })),
     ...allowlistPatterns.map((regexFilter) => ({ regexFilter, isUrlFilterCaseSensitive: true })),
   ];
 }
@@ -707,7 +709,8 @@ function isSafariDnrDownloadCandidate(url = '') {
       .split(',')
       .map((item) => item.trim().toLowerCase())
       .filter(Boolean);
-    return !configuredExtensions.length || configuredExtensions.includes('*') || configuredExtensions.includes(extension);
+    return !configuredExtensions.length || configuredExtensions.includes('*') || configuredExtensions.includes(extension) ||
+      Boolean(globalThis.ArchiveVolumes?.matchesUrl(parsed.href, configuredExtensions));
   } catch {
     return false;
   }

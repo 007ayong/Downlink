@@ -122,7 +122,10 @@ function loadSafariRedirectPatternBuilder() {
     source.indexOf('let appSafariRules;'),
     source.indexOf('function isSafariDnrDownloadCandidate')
   );
-  const context = { ConfigDefaults: require('../lib/config-defaults.js') };
+  const context = {
+    ConfigDefaults: require('../lib/config-defaults.js'),
+    ArchiveVolumes: require('../lib/archive-volumes.js'),
+  };
   vm.runInNewContext(`${functionSource}; this.buildPatterns = buildSafariDownloadRedirectPatterns;`, context);
   return context.buildPatterns;
 }
@@ -956,6 +959,23 @@ test('download suffix preferences survive additions to the built-in list', () =>
   }
 });
 
+test('the expanded download suffix list reaches older profiles without reviving disabled suffixes', () => {
+  const { DEFAULT_CAPTURE_EXTENSIONS, NO_CAPTURE_EXTENSIONS, resolveCaptureExtensions, getCaptureExtensionOverrides } = require('../lib/config-defaults.js');
+  const additions = ['msix', 'appx', 'appxbundle', 'apkm', 'apks', 'xapk', 'tgz', 'txz', 'zst', 'rpm', 'qcow2', 'vhdx', 'vmdk', 'gguf', 'safetensors', 'onnx', '@volume-7z', '@volume-zip', '@volume-z', '@volume-r'];
+  const original = 'zip,rar,7z,tar,gz,bz2,xz,iso,dmg,exe,msi,deb,pkg,apk,mp4,m4s,mkv,avi,mov,webm,mp3,flac,wav,pdf,torrent,esd,cab,msu,wim,xip,msixbundle,ipa,tipa,appimage';
+  assert.deepEqual(DEFAULT_CAPTURE_EXTENSIONS.split(','), [...original.split(','), ...additions]);
+  assert.equal(resolveCaptureExtensions(original), DEFAULT_CAPTURE_EXTENSIONS);
+  const edited = original.split(',').slice(1).concat('custom').join(',');
+  const migrated = resolveCaptureExtensions(edited);
+  assert.equal(resolveCaptureExtensions(edited, getCaptureExtensionOverrides(edited, original)), migrated);
+  assert.ok(!migrated.split(',').includes('zip'));
+  assert.ok(migrated.split(',').includes('custom'));
+  assert.ok(additions.every((suffix) => migrated.split(',').includes(suffix)));
+  for (const explicit of [NO_CAPTURE_EXTENSIONS, '*', '']) {
+    assert.equal(resolveCaptureExtensions(explicit), explicit);
+  }
+});
+
 test('blacklist edits survive additions to both built-in lists', () => {
   const filename = path.join(__dirname, '..', 'lib', 'config-defaults.js');
   const defaults = require(filename);
@@ -968,6 +988,23 @@ test('blacklist edits survive additions to both built-in lists', () => {
   assert.equal(updated.resolveMediaSniffingBlacklist('youtube.com,custom.example', media), 'youtube.com,new-media.example,custom.example');
   assert.equal(updated.resolveDownloadInterceptionBlacklist('', download), 'new-download.example');
   assert.equal(updated.resolveDownloadInterceptionBlacklist('', null), 'new-download.example');
+});
+
+test('Safari archive volume redirect rules preserve the whole URL and can be managed independently', () => {
+  const build = loadSafariRedirectPatternBuilder();
+  const capture = (extensions, url) => build({ captureExtensions: extensions }).some(({ regexFilter, isUrlFilterCaseSensitive }) =>
+    new RegExp(regexFilter, isUrlFilterCaseSensitive ? '' : 'i').exec(url)?.[1] === url
+  );
+  for (const [format, name] of [['@volume-7z', 'pack.7Z.001'], ['@volume-zip', 'pack.zip.002'], ['@volume-z', 'pack.z01'], ['@volume-r', 'pack.r00']]) {
+    const url = `https://cdn.example/releases/v1/${name}?token=a%2Fb`;
+    assert.equal(capture(format, url), true, name);
+    assert.equal(capture('mp4', url), false, name);
+    assert.equal(capture('!', url), false, name);
+  }
+  assert.equal(capture('zip', 'https://cdn.example/pack.z01'), false);
+  assert.equal(capture('@volume-z', 'https://cdn.example/pack.zip'), false);
+  assert.equal(capture('@volume-7z,@volume-zip,@volume-z,@volume-r', 'https://cdn.example/pack.001'), false);
+  assert.equal(capture('@volume-zip', 'https://cdn.example/download?file=pack.zip.001'), false);
 });
 
 test('Safari DNR captures complete extensionless GitHub release asset URLs', () => {

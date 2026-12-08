@@ -2,6 +2,7 @@
   const defaultCaptureExtensions = globalThis.ConfigDefaults?.DEFAULT_CAPTURE_EXTENSIONS || '';
   const configStorageAreaKey = '__downlinkConfigStorageArea';
   const safariCaptureResponseTimeoutMs = 2500;
+  let captureVolumeTypes = defaultCaptureExtensions.split(',');
   let captureExtensionPattern = buildCaptureExtensionPattern(defaultCaptureExtensions);
   let storedCaptureExtensions;
   let safariAllowlistPatterns = [];
@@ -21,9 +22,9 @@
     const exts = String(value || '')
       .split(',')
       .map((item) => item.trim().toLowerCase())
-      .filter(Boolean)
+      .filter((item) => item && !item.startsWith('@volume-'))
       .map((item) => item.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
-    if (!exts.length || exts.includes('\\*')) return /\.([a-zA-Z0-9]+)(?:[?#]|$)/i;
+    if (!String(value || '').trim() || exts.includes('\\*')) return /\.([a-zA-Z0-9]+)(?:[?#]|$)/i;
     return exts.length ? new RegExp(`\\.(${exts.join('|')})(?:[?#]|$)`, 'i') : null;
   }
 
@@ -33,6 +34,7 @@
       overrides = null;
     }
     const rules = globalThis.ConfigDefaults?.resolveCaptureExtensions(value, overrides) ?? value ?? defaultCaptureExtensions;
+    captureVolumeTypes = String(rules).split(',').map((part) => part.trim().toLowerCase());
     captureExtensionPattern = buildCaptureExtensionPattern(rules);
   }
 
@@ -271,6 +273,7 @@
     return Boolean(
       downloadAttr !== undefined && downloadAttr !== null ||
       captureExtensionPattern?.test(href) ||
+      globalThis.ArchiveVolumes?.matchesUrl(href, captureVolumeTypes) ||
       matchesSafariAllowlist ||
       /\/artifacts?\/[^/]+\/?$/i.test(path) ||
       (/\bartifact\b/i.test(label) && /\/artifacts?(?:\/|$)/i.test(path))

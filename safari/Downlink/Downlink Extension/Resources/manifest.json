@@ -51,6 +51,7 @@
     "scripts": [
       "filename-logic.js",
       "lib/config-defaults.js",
+      "lib/archive-volumes.js",
       "lib/i18n.js",
       "lib/background-shared.js",
       "lib/background-downloaders.js",
@@ -87,6 +88,7 @@
       ],
       "js": [
         "lib/config-defaults.js",
+        "lib/archive-volumes.js",
         "content-script.js"
       ],
       "run_at": "document_start",

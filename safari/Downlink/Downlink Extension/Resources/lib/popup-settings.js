@@ -89,54 +89,91 @@
         builtInCaptureDescription(extension) || t('settingsCaptureExtensionsCustom');
     }
 
+    function captureVolumeName({ first, last }) { return first + '–' + last; }
+
+    function captureTypeToAdd(candidate, entries) {
+      if (entries.includes(candidate)) return '';
+      const volume = global.ArchiveVolumes?.familyForSuffix(candidate);
+      if (volume) return entries.includes('*') || entries.includes(volume.id) ? '' : volume.id;
+      return /^(?:[a-z0-9]+|\*)$/.test(candidate) ? candidate : '';
+    }
+
     function renderCaptureTypes() {
       const entries = currentCaptureTypes();
       const query = captureSearch.value.trim().toLowerCase();
       const candidate = query.replace(/^\./, '');
-      const visibleEntries = entries.filter((extension) => !query || extension === candidate ||
+      const families = global.ArchiveVolumes?.families || [];
+      const all = entries.includes('*');
+      const exactVolume = global.ArchiveVolumes?.familyForSuffix(candidate);
+      const ordinaryEntries = entries.filter((entry) => !entry.startsWith('@volume-'));
+      const visibleEntries = ordinaryEntries.filter((extension) => !query || extension === candidate ||
         captureTypeName(extension).toLowerCase().includes(query) ||
         captureTypeDescription(extension).toLowerCase().includes(query));
-      document.getElementById('captureTypesCount').textContent = entries.includes('*')
+      const volumes = families.filter((family) => {
+        if (!query) return entries.includes(family.id);
+        return family === exactVolume ||
+          [captureVolumeName(family), '.' + family.type].some((text) => text.includes(query)) ||
+          t('settingsCaptureVolumeActive', family.type.toUpperCase()).toLowerCase().includes(query);
+      });
+      document.getElementById('captureTypesCount').textContent = all
         ? captureTypeName('*')
         : t('settingsCaptureExtensionsCount', entries.length);
       captureSearch.setAttribute('aria-label', t('settingsCaptureExtensionsPlaceholder'));
       captureList.replaceChildren();
-      for (const extension of visibleEntries) {
+
+      function appendRow(id, title, details, active, isVolume = false) {
         const row = document.createElement('li');
+        if (isVolume) row.className = 'capture-type-volume';
+        if (!active) row.setAttribute('aria-disabled', 'true');
         const name = document.createElement('strong');
-        name.textContent = captureTypeName(extension);
+        name.textContent = title;
         const description = document.createElement('span');
         description.className = 'capture-type-description';
-        description.textContent = captureTypeDescription(extension);
-        description.title = description.textContent;
-        const remove = document.createElement('button');
-        remove.type = 'button';
-        remove.className = 'capture-type-remove';
-        remove.textContent = '×';
-        remove.title = t('settingsCaptureExtensionsRemove', name.textContent);
-        remove.setAttribute('aria-label', remove.title);
-        remove.addEventListener('click', () => {
-          captureSearch.focus();
-          saveCaptureTypes(currentCaptureTypes().filter((item) => item !== extension));
-        });
+        description.textContent = details;
+        description.title = details;
         row.appendChild(name);
         row.appendChild(description);
-        row.appendChild(remove);
+        if (active) {
+          const remove = document.createElement('button');
+          remove.type = 'button';
+          remove.className = 'capture-type-remove';
+          remove.textContent = '×';
+          remove.title = t('settingsCaptureExtensionsRemove', title);
+          remove.setAttribute('aria-label', remove.title);
+          remove.addEventListener('click', () => {
+            captureSearch.focus();
+            saveCaptureTypes(currentCaptureTypes().filter((item) => item !== id));
+          });
+          row.appendChild(remove);
+        }
         captureList.appendChild(row);
       }
 
-      const canAdd = /^(?:[a-z0-9]+|\*)$/.test(candidate) && !entries.includes(candidate);
-      captureAdd.hidden = !canAdd;
-      const builtInDescription = canAdd ? builtInCaptureDescription(candidate) : '';
-      const noteCandidate = canAdd && candidate !== '*' && !builtInDescription ? candidate : '';
+      for (const extension of visibleEntries) {
+        appendRow(extension, captureTypeName(extension), captureTypeDescription(extension), true);
+      }
+      for (const volume of volumes) {
+        const active = entries.includes(volume.id);
+        const details = all ? t('settingsCaptureVolumeAll') : t(
+          active ? 'settingsCaptureVolumeActive' : 'settingsCaptureVolumeInactive', volume.type.toUpperCase()
+        );
+        appendRow(volume.id, captureVolumeName(volume), details, active, true);
+      }
+
+      const addType = captureTypeToAdd(candidate, entries);
+      const addVolume = families.find(({ id }) => id === addType);
+      captureAdd.hidden = !addType;
+      const builtInDescription = addType && !addVolume ? builtInCaptureDescription(addType) : '';
+      const noteCandidate = addType && addType !== '*' && !addVolume && !builtInDescription ? addType : '';
       if (noteCandidate !== captureNoteCandidate) captureNote.value = '';
       captureNoteCandidate = noteCandidate;
       captureNoteField.hidden = !noteCandidate;
-      if (canAdd) {
+      if (addType) {
         const description = builtInDescription ? ' · ' + builtInDescription : '';
-        captureAdd.textContent = t('settingsCaptureExtensionsAdd', captureTypeName(candidate)) + description;
+        const name = addVolume ? captureVolumeName(addVolume) : captureTypeName(addType);
+        captureAdd.textContent = t('settingsCaptureExtensionsAdd', name) + description;
       }
-      captureStatus.hidden = Boolean(visibleEntries.length || canAdd);
+      captureStatus.hidden = Boolean(visibleEntries.length || volumes.length || addType);
       captureStatus.textContent = t(query ? 'settingsCaptureExtensionsInvalid' : 'settingsCaptureExtensionsEmpty');
     }
 
@@ -771,9 +808,10 @@
       captureSearch.addEventListener('keydown', addCaptureTypeOnEnter);
       captureNote.addEventListener('keydown', addCaptureTypeOnEnter);
       captureAdd.addEventListener('click', () => {
-        const extension = captureSearch.value.trim().toLowerCase().replace(/^\./, '');
+        const candidate = captureSearch.value.trim().toLowerCase().replace(/^\./, '');
         const entries = currentCaptureTypes();
-        if (!/^(?:[a-z0-9]+|\*)$/.test(extension) || entries.includes(extension)) return;
+        const extension = captureTypeToAdd(candidate, entries);
+        if (!extension) return;
         const note = captureNote.value.trim().slice(0, captureNote.maxLength);
         if (captureNoteCandidate === extension && note) captureExtensionNotes.set(extension, note);
         captureSearch.value = '';

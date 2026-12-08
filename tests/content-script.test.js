@@ -189,6 +189,8 @@ function loadContentScript({
   context.self = context;
   const configDefaultsScript = fs.readFileSync(path.join(__dirname, '..', 'lib', 'config-defaults.js'), 'utf8');
   vm.runInNewContext(configDefaultsScript, context, { filename: 'lib/config-defaults.js' });
+  const archiveVolumesScript = fs.readFileSync(path.join(__dirname, '..', 'lib', 'archive-volumes.js'), 'utf8');
+  vm.runInNewContext(archiveVolumesScript, context, { filename: 'lib/archive-volumes.js' });
   const script = fs.readFileSync(path.join(__dirname, '..', 'content-script.js'), 'utf8');
   vm.runInNewContext(script, context, { filename: 'content-script.js' });
 
@@ -668,6 +670,16 @@ test('new-window links use shared default capture extensions for click intent tr
     filename: 'client_zh-cn.esd',
   }]);
   assert.equal(runtime.locationHref, 'https://files.example/client_zh-cn.esd');
+});
+
+test('new-window links track recognized archive volumes but not a bare number suffix', async () => {
+  const messages = [];
+  const runtime = loadContentScript({ sendMessage: async (message) => { messages.push(message); return { ok: true }; } });
+  for (const name of ['backup.7z.001', 'backup.zip.002', 'backup.z01', 'backup.r00', 'backup.001']) {
+    const event = await runtime.dispatchClick(createElement({ href: `https://files.example/${name}`, target: '_blank' }));
+    assert.equal(event.defaultPrevented, name !== 'backup.001', name);
+  }
+  assert.equal(messages.filter((message) => message.type === 'TRACK_DOWNLOAD_CLICK').length, 4);
 });
 
 test('new-window links use stored capture extensions for click intent tracking', async () => {

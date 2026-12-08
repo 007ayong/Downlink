@@ -381,6 +381,8 @@ function loadPopupSettingsRuntime(options = {}) {
 
   const localization = fs.readFileSync(path.join(__dirname, '..', 'lib', 'i18n.js'), 'utf8');
   vm.runInNewContext(localization, context, { filename: 'lib/i18n.js' });
+  const volumes = fs.readFileSync(path.join(__dirname, '..', 'lib', 'archive-volumes.js'), 'utf8');
+  vm.runInNewContext(volumes, context, { filename: 'lib/archive-volumes.js' });
   const script = fs.readFileSync(path.join(__dirname, '..', 'lib', 'popup-settings.js'), 'utf8');
   vm.runInNewContext(script, context, { filename: 'lib/popup-settings.js' });
   return { context, listenersById, sentMessages };
@@ -2482,7 +2484,7 @@ test('all editable settings fields trigger autosave on change', async () => {
 
 test('file types can be searched, added, removed and reset alongside the blacklists', async () => {
   const { context, listenersById, sentMessages } = loadPopupSettingsRuntime();
-  const extensionDefaults = 'zip,rar,7z,exe,esd';
+  const extensionDefaults = 'zip,rar,7z,exe,esd,@volume-7z,@volume-zip,@volume-z,@volume-r';
   const mediaDefaults = 'x.com,youtube.com';
   const interceptionDefaults = 'web.telegram.org';
   const controller = context.PopupSettings.createSettingsController({
@@ -2522,9 +2524,24 @@ test('file types can be searched, added, removed and reset alongside the blackli
   };
 
   searchFor('.ZIP');
-  assert.equal(list.children.length, 1);
+  assert.equal(list.children.length, 3);
   assert.equal(list.children[0].children[1].textContent, 'ZIP 压缩包');
+  assert.equal(list.children[1].children[0].textContent, '.zip.001–.zip.999');
+  assert.equal(list.children[2].children[0].textContent, '.z01–.z99');
   assert.equal(add.hidden, true);
+
+  for (const [query, label, parent] of [
+    ['.7z.023', '.7z.001–.7z.999', '.7z'],
+    ['Z27', '.z01–.z99', '.zip'],
+    ['r00', '.r00–.r99', '.rar'],
+  ]) {
+    searchFor(query);
+    assert.equal(list.children.length, 1);
+    assert.equal(list.children[0].children[0].textContent, label);
+    assert.equal(list.children[0].children[1].textContent, parent.slice(1).toUpperCase() + ' 分卷');
+    assert.equal(list.children[0].children[2].textContent, '×');
+    assert.equal(add.hidden, true);
+  }
 
   searchFor('.WEBP');
   assert.equal(list.children.length, 0);
@@ -2561,7 +2578,28 @@ test('file types can be searched, added, removed and reset alongside the blackli
   assert.equal(sentMessages.at(-1).config.captureExtensions, '!');
   assert.equal(list.children.length, 0);
 
+  configField.value = 'zip,@volume-z';
+  searchFor('.z12');
+  list.children[0].children[2].click();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(sentMessages.at(-1).config.captureExtensions, 'zip');
+  assert.equal(list.children[0].children[1].textContent, 'ZIP 分卷 · 未添加');
+  assert.match(add.textContent, /\.z01/);
+  add.click();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(sentMessages.at(-1).config.captureExtensions, 'zip,@volume-z');
+  searchFor('.zip');
+  list.children[0].children[2].click();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(sentMessages.at(-1).config.captureExtensions, '@volume-z');
+  searchFor('.z12');
+  assert.equal(list.children[0].children[1].textContent, 'ZIP 分卷');
+  assert.equal(add.hidden, true);
+
   configField.value = '';
+  searchFor('.r00');
+  assert.equal(list.children[0].children[1].textContent, '分卷 · 已由全部后缀覆盖');
+  assert.equal(add.hidden, true);
   searchFor('*');
   assert.equal(list.children.length, 1);
   assert.equal(add.hidden, true);

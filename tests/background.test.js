@@ -7187,7 +7187,31 @@ test('failed sync persistence does not apply a temporary config change', async (
   assert.equal((await invokeBackgroundMessage(background, { type: 'GET_STATE' })).config.motrixNextPort, '16999');
 });
 
+test('archive volumes use the URL path or response filename without bypassing file preferences', () => {
+  const { shouldCaptureByExt, classifyDownloadCandidate } = loadBackgroundRuntime().BackgroundShared;
+  const config = { captureExtensions: '7z,zip,rar,@volume-7z,@volume-zip,@volume-z,@volume-r' };
+  for (const name of ['backup.7z.001', 'backup.ZIP.022', 'backup.z01', 'backup.r00', 'backup.part01.rar']) {
+    assert.equal(shouldCaptureByExt(config, `https://example.test/files/${name}?sig=abc`), true, name);
+    assert.equal(classifyDownloadCandidate(config, {
+      url: 'https://example.test/download?id=42',
+      contentDisposition: `attachment; filename="${name}"`,
+    }).byExt, true, name);
+  }
+  for (const name of ['backup.001', 'backup.r99x', 'backup.z00', 'backup.7z.000', 'backup.zip.001.exe']) {
+    assert.equal(shouldCaptureByExt(config, `https://example.test/files/${name}`), false, name);
+  }
+  assert.equal(shouldCaptureByExt(config, 'https://example.test/download?file=backup.7z.001'), false);
+  for (const captureExtensions of ['zip', 'mp4', '!']) {
+    assert.equal(shouldCaptureByExt({ captureExtensions }, 'https://example.test/backup.zip.001'), false);
+  }
+  assert.equal(shouldCaptureByExt({ captureExtensions: '@volume-zip' }, 'https://example.test/backup.zip.001'), true);
+  assert.equal(shouldCaptureByExt({ captureExtensions: '@volume-zip' }, 'https://example.test/backup.zip'), false);
+  assert.equal(shouldCaptureByExt({ captureExtensions: '@volume-zip' }, 'https://example.test/backup.z01'), false);
+});
+
 test('text-only list updates from older devices replace stale overrides and survive restart', async () => {
+  const { resolveCaptureExtensions } = require('../lib/config-defaults.js');
+  const effective = (key, value) => key === 'captureExtensions' ? resolveCaptureExtensions(value) : value;
   const lists = [
     ['captureExtensions', 'captureExtensionOverrides', 'zip', 'dmg'],
     ['mediaSniffingBlacklist', 'mediaSniffingBlacklistOverrides', 'x.com', 'media.example'],
@@ -7216,14 +7240,15 @@ test('text-only list updates from older devices replace stale overrides and surv
   ), 'sync');
   const current = (await invokeBackgroundMessage(background, { type: 'GET_STATE' })).config;
   for (const [key, overrideKey, , next] of lists) {
-    assert.equal(current[key], next);
+    assert.equal(current[key], effective(key, next));
+    assert.equal(local[key], next);
     assert.equal(local[overrideKey], null);
     // Simulate an old client writing into the same storage while this one is stopped.
     local[overrideKey] = { added: ['stale.example'], removed: [], savedText: 'old-value' };
   }
   background = loadBackgroundRuntime({}, { storage });
   const restarted = (await invokeBackgroundMessage(background, { type: 'GET_STATE' })).config;
-  for (const [key, , , next] of lists) assert.equal(restarted[key], next);
+  for (const [key, , , next] of lists) assert.equal(restarted[key], effective(key, next));
 });
 
 test('Rayburst v3 negotiates ownership, verification and fallback without replay storage', async () => {

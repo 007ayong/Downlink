@@ -117,6 +117,7 @@ function manifestForTarget(baseManifest, buildTarget) {
       scripts: [
         'filename-logic.js',
         'lib/config-defaults.js',
+        'lib/archive-volumes.js',
         'lib/i18n.js',
         'lib/background-shared.js',
         'lib/background-downloaders.js',
