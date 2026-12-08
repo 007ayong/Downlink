@@ -154,6 +154,10 @@
     }
   }
 
+  function filenameFromLanzouUrl(url = '', serverFilename = '') {
+    return FilenameLogic?.filenameFromLanzouUrl?.(url, serverFilename) || '';
+  }
+
   function extensionFromMime(mime = '') {
     if (FilenameLogic?.extensionFromMime) return FilenameLogic.extensionFromMime(mime);
     const normalized = String(mime).split(';')[0].trim().toLowerCase();
@@ -382,7 +386,8 @@
     const contentDisposition = candidate.contentDisposition || '';
     const mime = String(candidate.mime || '').split(';')[0].trim().toLowerCase();
     const headerFilename = filenameFromCD(contentDisposition);
-    const filename = decodeHttpFilename(headerFilename || candidate.filename || filenameFromUrl(url) || '');
+    const lanzouFilename = filenameFromLanzouUrl(url, headerFilename);
+    const filename = lanzouFilename || decodeHttpFilename(headerFilename || candidate.filename || filenameFromUrl(url) || '');
     const hasDownloadAttribute = Boolean(candidate.hasDownloadAttribute);
     const byDisposition = /attachment/i.test(contentDisposition);
     const byExt = shouldCaptureByExt(config, url, filename);
@@ -440,6 +445,7 @@
     extOf,
     fallbackMediaFilename,
     filenameFromCD,
+    filenameFromLanzouUrl,
     filenameFromUrl,
     guessMediaExtension,
     extensionFromMime,

@@ -149,6 +149,7 @@ const {
   extOf,
   fallbackMediaFilename,
   filenameFromCD,
+  filenameFromLanzouUrl,
   filenameFromUrl,
   isDirectMediaResource,
   isLowQualityFilename,
@@ -1851,6 +1852,7 @@ async function captureBrowserDownloadItem(item = {}, reason = 'browser-download:
   const urlPreferredFilename = preferredUrlFilename(urlFilename);
   const headerFilename = filenameFromCD(marked?.contentDisposition || cachedResponse.contentDisposition || '');
   const headerPreferredFilename = preferredUrlFilename(headerFilename);
+  const lanzouFilename = filenameFromLanzouUrl(url, headerFilename);
   const markedPreferredFilename = preferredUrlFilename(marked?.filename || '');
   const sourceFilename = marked?.sourceFilename || requestHeadersCache.get(url)?.sourceFilename || requestHeadersCache.get(item.url)?.sourceFilename || cachedResponse.sourceFilename || '';
   const classification = classifyDownloadCandidate(config, {
@@ -1898,7 +1900,7 @@ async function captureBrowserDownloadItem(item = {}, reason = 'browser-download:
 
   const reqHeaders = requestMeta.headers || {};
   const filename = resolveCapturedFilename(
-    headerPreferredFilename || urlPreferredFilename || browserFilename || markedPreferredFilename || classification.filename || headerFilename || urlFilename || '',
+    lanzouFilename || headerPreferredFilename || urlPreferredFilename || browserFilename || markedPreferredFilename || classification.filename || headerFilename || urlFilename || '',
     {
       sourceFilename,
       mime: marked?.mime || cachedResponse.contentType || item.mime || classification.mime || '',
@@ -1992,10 +1994,11 @@ async function resolveSafariDownloadMetadata(url, headers, referrer, { sourceFil
     || target.searchParams.get('response-content-disposition') || '';
   let mime = hasFreshResponse ? cached.contentType || '' : '';
   let filename = filenameFromCD(contentDisposition);
+  const directLanzouFilename = filenameFromLanzouUrl(target.href, filename);
   const allowlisted = isSafariDownloadAllowlisted(target.href);
 
   if (!filename && (allowlisted
-    || (!downloadFilename && (!urlFilename || isLowQualityFilename(urlFilename))))) {
+    || (!directLanzouFilename && !downloadFilename && (!urlFilename || isLowQualityFilename(urlFilename))))) {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), allowlisted ? 2000 : 1000);
     let method = 'HEAD';
@@ -2021,7 +2024,9 @@ async function resolveSafariDownloadMetadata(url, headers, referrer, { sourceFil
         if (response.ok && (!isHtml || (attachment && responseFilename))) {
           contentDisposition = disposition || contentDisposition;
           mime = contentType || mime;
-          filename = responseFilename || preferredUrlFilename(filenameFromUrl(response.url));
+          filename = filenameFromLanzouUrl(response.url, responseFilename) ||
+            filenameFromLanzouUrl(target.href, responseFilename) || responseFilename ||
+            preferredUrlFilename(filenameFromUrl(response.url));
         }
         if (allowlisted) {
           writeProbeLog('Safari download filename probe response', {
@@ -2052,6 +2057,7 @@ async function resolveSafariDownloadMetadata(url, headers, referrer, { sourceFil
     }
   }
 
+  filename = filenameFromLanzouUrl(target.href, filename) || filename;
   if (!filename) {
     for (const key of ['filename', 'file_name']) {
       const hint = normalizeSourceFilename(target.searchParams.get(key) || '');
@@ -2106,7 +2112,10 @@ function captureSafariUrlDirectly({
     }
     const urlFilename = filenameFromUrl(url);
     const redirectFilename = filenameFromSafariRedirectUrl(url);
-    const filename = resolveCapturedFilename(redirectFilename || urlFilename, {
+    const cached = getCachedResponseHeaders(url);
+    const serverFilename = cached.expiresAt > Date.now() ? filenameFromCD(cached.contentDisposition) : '';
+    const preferredLanzouFilename = filenameFromLanzouUrl(url, serverFilename);
+    const filename = resolveCapturedFilename(preferredLanzouFilename || redirectFilename || urlFilename, {
       sourceFilename,
       candidates: [redirectFilename, urlFilename],
     });
@@ -4088,7 +4097,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   }
   const taskInfo = {
     url,
-    filename: url.split('?')[0].split('/').pop() || '',
+    filename: filenameFromLanzouUrl(url) || url.split('?')[0].split('/').pop() || '',
     headers: reqHeaders,
     method: requestHeadersCache.get(url)?.method || 'GET',
     referrer: reqHeaders.referer || tab?.url || '',

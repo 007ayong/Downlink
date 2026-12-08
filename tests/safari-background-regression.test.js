@@ -1035,3 +1035,34 @@ test('existing Safari allowlists inherit GitHub defaults and can remove them', (
   const rules = loadSafariRedirectPatternBuilder()({ captureExtensions: 'zip', safariDownloadAllowlist: allowlist });
   assert.equal(rules.some(({ regexFilter }) => new RegExp(regexFilter).test(url)), false);
 });
+
+test('Safari early ZIP takeover uses the Lanzou URL filename without a metadata request', async () => {
+  const source = readSafariBackground();
+  const requests = [];
+  let serverFilename = '';
+  const dispositions = ['真实文件名.zip', 'server.zip'];
+  const names = [];
+  const context = {
+    ...require('../filename-logic.js'),
+    URL, configReady: Promise.resolve(), config: { autoCapture: true },
+    safariUrlCaptureClaims: new Map(), requestHeadersCache: new Map(),
+    getCachedResponseHeaders: () => serverFilename
+      ? { contentDisposition: 'attachment; filename="' + serverFilename + '"', expiresAt: Date.now() + 1000 } : {},
+    cleanExpired() {}, writeProbeLog() {},
+    isSafariDnrBypassActive: async () => false,
+    isSafariDnrDownloadCandidate: () => true, isDownloadInterceptionBlockedForSource: () => false,
+    isSafariDownloadAllowlisted: () => false, getCookieHeaderForUrl: async () => '',
+    deriveOrigin: () => '', normalizeIntentUrl: (url) => url, filenameFromSafariRedirectUrl: () => '',
+    resolveSafariDownloadMetadata: (url) => { requests.push(url); return {}; },
+    queueOrSendCapturedDownload: async (task) => { names.push(task.filename); return { ok: true }; },
+  };
+  const code = source.slice(source.indexOf('function normalizeSourceFilename'), source.indexOf('function rememberDownloadClickIntent'))
+    + source.slice(source.indexOf('function captureSafariUrlDirectly'), source.indexOf('\nfunction ', source.indexOf('function captureSafariUrlDirectly') + 1));
+  vm.runInNewContext(code, context);
+  const url = 'https://zip3.webgetstore.com/archive/edb0eb4255f672e9e839a92691477f5c.zip?fn=真实文件名.zip';
+  await context.captureSafariUrlDirectly({ url, tabId: 1 });
+  serverFilename = 'server.zip';
+  await context.captureSafariUrlDirectly({ url, tabId: 2 });
+  assert.deepEqual(names, dispositions);
+  assert.deepEqual(requests, []);
+});

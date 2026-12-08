@@ -7384,3 +7384,29 @@ test('Motrix pause and resume apply only to eligible tasks from extension pages'
   assert.equal((await control('RESUME_TASK', 'paused')).ok, true);
   assert.deepEqual(calls, [['running', true], ['paused', false]]);
 });
+
+for (const firefox of [false, true]) {
+  test(`Lanzou ZIP fallback in ${firefox ? 'Firefox' : 'Chromium'} capture preserves the server name when available`, async () => {
+    const zip = 'edb0eb4255f672e9e839a92691477f5c.zip';
+    for (const disposition of [null, `attachment; filename="${zip}"`, 'attachment; filename="server.zip"']) {
+      const background = loadBackgroundRuntime({
+        __firefoxRuntime: firefox, autoCapture: true, downloaderType: 'aria2',
+        aria2Silent: false, captureExtensions: 'zip',
+      });
+      const url = `https://zip3.webgetstore.com/archive/${zip}?fn=真实文件名.zip`;
+      await invokeResponseHeaders(background, {
+        url, tabId: 1, type: 'main_frame', statusCode: 200, responseHeaders: [
+          { name: 'content-type', value: 'application/zip' },
+          ...(disposition ? [{ name: 'content-disposition', value: disposition }] : []),
+        ],
+      });
+      await invokeDownloadCreated(background, {
+        id: 88, url, finalUrl: url, filename: '/Downloads/' + zip, mime: 'application/zip',
+        totalBytes: 2048, state: 'in_progress',
+      });
+      const items = Object.values((await invokeBackgroundMessage(background, { type: 'GET_STATE' })).pending || {});
+      assert.equal(items.length, 1);
+      assert.equal(items[0].filename, disposition?.includes('server.zip') ? 'server.zip' : '真实文件名.zip');
+    }
+  });
+}

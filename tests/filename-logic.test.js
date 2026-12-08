@@ -152,3 +152,23 @@ test('falls back to the page title for numeric resource names with hyphens', () 
     pageTitle: 'Episode title',
   }), 'Episode title-123456789-1-30080');
 });
+
+test('Lanzou ZIP hints replace opaque path names but not real server filenames', () => {
+  const { filenameFromLanzouUrl } = require('../filename-logic.js');
+  const raw = 'https://zip3.webgetstore.com/archive/edb0eb4255f672e9e839a92691477f5c.zip';
+  const url = raw + '?fn=' + encodeURIComponent('报告+C++.zip');
+  assert.equal(filenameFromLanzouUrl(url), '报告+C++.zip');
+  assert.equal(filenameFromLanzouUrl(url, 'server-name.zip'), 'server-name.zip');
+  assert.equal(filenameFromLanzouUrl(url, 'server-name'), 'server-name');
+  assert.equal(filenameFromLanzouUrl(url, 'edb0eb4255f672e9e839a92691477f5c.zip'), '报告+C++.zip');
+  assert.equal(filenameFromUrl(url), 'edb0eb4255f672e9e839a92691477f5c.zip');
+  for (const bad of ['evil.exe', '../evil.zip', 'folder\\evil.zip', 'evil%2Ffile.zip',
+    'name\u0000.zip', 'evil.zip?x=', 'file.zip', ' name.zip', 'name.zip ']) {
+    assert.equal(filenameFromLanzouUrl(raw + '?fn=' + encodeURIComponent(bad)), '', bad);
+  }
+  for (const bad of [raw, url + '&fn=other.zip', url.replace('zip3.webgetstore.com', 'zip3.webgetstore.com.invalid'),
+    url.replace('https:', 'http:'), url.replace('zip3.webgetstore.com', 'zip3.webgetstore.com:444'),
+    url.replace('edb0eb4255f672e9e839a92691477f5c.zip', 'ordinary.zip')]) {
+    assert.equal(filenameFromLanzouUrl(bad), '', bad);
+  }
+});

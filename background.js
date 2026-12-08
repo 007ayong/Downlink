@@ -82,6 +82,7 @@ const {
   extOf,
   fallbackMediaFilename,
   filenameFromCD,
+  filenameFromLanzouUrl,
   filenameFromUrl,
   isDirectMediaResource,
   isLowQualityFilename,
@@ -1242,6 +1243,7 @@ async function captureBrowserDownloadItem(item = {}, reason = 'browser-download:
   const urlPreferredFilename = preferredUrlFilename(urlFilename);
   const headerFilename = filenameFromCD(marked?.contentDisposition || cachedResponse.contentDisposition || '');
   const headerPreferredFilename = preferredUrlFilename(headerFilename);
+  const lanzouFilename = filenameFromLanzouUrl(url, headerFilename);
   const markedPreferredFilename = preferredUrlFilename(marked?.filename || '');
   const sourceFilename = marked?.sourceFilename || requestHeadersCache.get(url)?.sourceFilename || requestHeadersCache.get(item.url)?.sourceFilename || cachedResponse.sourceFilename || '';
   const classification = classifyDownloadCandidate(config, {
@@ -1297,7 +1299,7 @@ async function captureBrowserDownloadItem(item = {}, reason = 'browser-download:
 
   const reqHeaders = requestMeta.headers || {};
   const filename = resolveCapturedFilename(
-    headerPreferredFilename || urlPreferredFilename || browserFilename || markedPreferredFilename || classification.filename || headerFilename || urlFilename || '',
+    lanzouFilename || headerPreferredFilename || urlPreferredFilename || browserFilename || markedPreferredFilename || classification.filename || headerFilename || urlFilename || '',
     {
       sourceFilename,
       mime: marked?.mime || cachedResponse.contentType || item.mime || classification.mime || '',
@@ -2992,7 +2994,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   const reqHeaders = requestHeadersCache.get(url)?.headers || {};
   const taskInfo = {
     url,
-    filename: url.split('?')[0].split('/').pop() || '',
+    filename: filenameFromLanzouUrl(url) || url.split('?')[0].split('/').pop() || '',
     headers: reqHeaders,
     method: requestHeadersCache.get(url)?.method || 'GET',
     referrer: reqHeaders.referer || tab?.url || '',
