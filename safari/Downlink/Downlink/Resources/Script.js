@@ -219,7 +219,11 @@ function showRules(state) {
     }
     if (!ruleSource.dataset.edited) ruleSource.value = state.source;
     const status = state.localRequest ? '' : state.status;
-    document.querySelector('#rule-status').textContent = [status, state.version && '在线版本 ' + state.version].filter(Boolean).join(' · ');
+    document.querySelector('#rule-status').textContent = [
+        status,
+        state.remoteCount && '远程规则 ' + state.remoteCount + ' 条',
+        state.remoteCommit && '提交 ' + state.remoteCommit.slice(0, 7),
+    ].filter(Boolean).join(' · ');
 }
 
 ruleSearch.addEventListener('paste', cleanLocalRulePaste);

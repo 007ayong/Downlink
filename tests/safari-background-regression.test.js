@@ -1073,6 +1073,7 @@ test('Safari host cleans pasted URLs in local rule add and edit fields before sa
     value = '';
     children = [];
     handlers = {};
+    dataset = {};
     classList = { toggle() {} };
     setAttribute() {}
     focus() {}
@@ -1149,6 +1150,14 @@ test('Safari host cleans pasted URLs in local rule add and edit fields before sa
   assert.equal(sent.length, 1);
   edit.handlers.keydown({ key: 'Enter' });
   assert.equal(sent[1].rules, 'example.com/releases/a%20b');
+  const baseState = { rules: '', source: '', status: '', version: '2' };
+  const status = document.querySelector('#rule-status');
+  context.showRules({ ...baseState, remoteCount: '3', remoteCommit: 'ec56d7a6987e25314de27c39fde67d89dc9bd9c6' });
+  assert.equal(status.textContent, '远程规则 3 条 · 提交 ec56d7a');
+  context.showRules({ ...baseState, remoteCount: '0' });
+  assert.equal(status.textContent, '远程规则 0 条');
+  context.showRules({ ...baseState, version: '', remoteCount: '' });
+  assert.equal(status.textContent, '');
 });
 
 test('repository Safari rule feed preserves bundled defaults and shares the app auto-sync URL', () => {
@@ -1156,8 +1165,9 @@ test('repository Safari rule feed preserves bundled defaults and shares the app 
   const defaults = require('../lib/config-defaults.js');
   const source = fs.readFileSync(safariViewControllerPath, 'utf8');
   assert.equal(feed.schemaVersion, 1);
-  assert.equal(typeof feed.version, 'string');
-  assert.ok(feed.version.length);
+  assert.deepEqual(Object.keys(feed).sort(), ['rules', 'schemaVersion']);
+  assert.doesNotMatch(source, /feed\.version/);
+  assert.match(source, /data == feedData/);
   assert.ok(feed.rules.length <= 32);
   assert.deepEqual(feed.rules, defaults.DEFAULT_SAFARI_DOWNLOAD_ALLOWLIST.split(', '));
   assert.equal(defaults.buildSafariDownloadAllowlistPatterns(feed.rules.join(', ')).length, feed.rules.length);

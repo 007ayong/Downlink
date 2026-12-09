@@ -23,11 +23,56 @@ class ViewController: NSViewController, NSWindowDelegate, WKNavigationDelegate, 
     private static let defaultRuleFeed = "https://raw.githubusercontent.com/007ayong/Downlink/master/safari-rules.json"
     private var ruleSyncInFlight = false
     private var ruleSyncTimer: Timer?
+    private var ruleCommitLookupInFlight = false
 
     private struct RuleFeed: Decodable {
         let schemaVersion: Int
-        let version: String
         let rules: [String]
+    }
+
+    private struct FeedCommit: Decodable {
+        let sha: String
+    }
+
+    private func lookupDefaultFeedCommit(_ feed: RuleFeed, data feedData: Data, etag: String, in shared: UserDefaults) {
+        guard !ruleCommitLookupInFlight else { return }
+        ruleCommitLookupInFlight = true
+        let endpoint = URL(string: "https://api.github.com/repos/007ayong/Downlink/commits?sha=master&path=safari-rules.json&per_page=1")!
+        func finish(_ sha: String? = nil) {
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self else { return }
+                self.ruleCommitLookupInFlight = false
+                guard let sha,
+                      self.ruleFeedSource(shared) == Self.defaultRuleFeed,
+                      var snapshot = shared.dictionary(forKey: "remoteRuleSnapshot"),
+                      snapshot["source"] as? String == Self.defaultRuleFeed,
+                      snapshot["etag"] as? String == etag,
+                      snapshot["rules"] as? [String] == feed.rules else { return }
+                snapshot["commit"] = sha
+                shared.set(snapshot, forKey: "remoteRuleSnapshot")
+                self.showRules()
+            }
+        }
+        let request = URLRequest(url: endpoint, timeoutInterval: 5)
+        URLSession.shared.dataTask(with: request) { data, response, _ in
+            guard let http = response as? HTTPURLResponse, http.statusCode == 200,
+                  let data, data.count <= 65_536,
+                  let sha = (try? JSONDecoder().decode([FeedCommit].self, from: data))?.first?.sha,
+                  sha.range(of: #"^[a-f0-9]{40}$"#, options: .regularExpression) != nil,
+                  let pinned = URL(string: "https://raw.githubusercontent.com/007ayong/Downlink/\(sha)/safari-rules.json") else {
+                finish()
+                return
+            }
+            URLSession.shared.dataTask(with: URLRequest(url: pinned, timeoutInterval: 5)) { data, response, _ in
+                // Raw master and the commits API can briefly disagree after a push. Only label matching content.
+                guard let http = response as? HTTPURLResponse, http.statusCode == 200,
+                      let data, data == feedData else {
+                    finish()
+                    return
+                }
+                finish(sha)
+            }.resume()
+        }.resume()
     }
 
     private func ruleFeedSource(_ store: UserDefaults) -> String {
@@ -40,7 +85,8 @@ class ViewController: NSViewController, NSWindowDelegate, WKNavigationDelegate, 
         let state: [String: String] = [
             "source": sharedRules.map(ruleFeedSource) ?? "",
             "rules": sharedRules?.string(forKey: "localRules") ?? sharedRules?.string(forKey: "initialRules") ?? "",
-            "version": snapshot?["version"] as? String ?? "",
+            "remoteCount": (snapshot?["rules"] as? [String]).map { String(Set($0).count) } ?? "",
+            "remoteCommit": snapshot?["commit"] as? String ?? "",
             "status": status,
             "localRequest": localRequest,
             "localError": localError ? "true" : "false"
@@ -68,7 +114,9 @@ class ViewController: NSViewController, NSWindowDelegate, WKNavigationDelegate, 
         showRules("正在同步…")
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
         let snapshot = shared.dictionary(forKey: "remoteRuleSnapshot")
-        if snapshot?["source"] as? String == source, let etag = snapshot?["etag"] as? String, !etag.isEmpty {
+        if snapshot?["source"] as? String == source,
+           source != Self.defaultRuleFeed || snapshot?["commit"] != nil,
+           let etag = snapshot?["etag"] as? String, !etag.isEmpty {
             request.setValue(etag, forHTTPHeaderField: "If-None-Match")
         }
         URLSession.shared.dataTask(with: request) { [weak self] data, response, _ in
@@ -86,13 +134,16 @@ class ViewController: NSViewController, NSWindowDelegate, WKNavigationDelegate, 
                     }
                     if http.statusCode == 200, let data = data, data.count <= 32_768,
                        let feed = try? JSONDecoder().decode(RuleFeed.self, from: data),
-                       feed.schemaVersion == 1, !feed.version.isEmpty, feed.version.utf8.count <= 64,
+                       feed.schemaVersion == 1,
                        feed.rules.count <= 32, feed.rules.allSatisfy(self.validRule) {
+                        let etag = http.allHeaderFields.first { String(describing: $0.key).lowercased() == "etag" }?.value as? String ?? ""
                         shared.set([
-                            "source": source, "version": feed.version, "rules": feed.rules,
-                            "etag": http.allHeaderFields.first { String(describing: $0.key).lowercased() == "etag" }?.value as? String ?? ""
+                            "source": source, "rules": feed.rules, "etag": etag
                         ], forKey: "remoteRuleSnapshot")
                         self.showRules("在线规则已同步")
+                        if source == Self.defaultRuleFeed {
+                            self.lookupDefaultFeedCommit(feed, data: data, etag: etag, in: shared)
+                        }
                         return
                     }
                 }

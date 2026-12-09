@@ -1,6 +1,5 @@
 {
   "schemaVersion": 1,
-  "version": "2",
   "rules": [
     "download.winapps.cc/download/",
     "github.com/*/*/releases/download/*/*",
