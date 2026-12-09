@@ -450,6 +450,10 @@
     }
   }
 
+  function supportsYouTubePageDownload(provider) {
+    return provider === 'gopeed' || provider === 'fluxdown';
+  }
+
   global.BackgroundShared = {
     buildContentDisposition,
     captureExts,
@@ -472,6 +476,7 @@
     extensionFromMime,
     hashString,
     getYouTubePage,
+    supportsYouTubePageDownload,
     isDocumentMime,
     isDirectMediaResource,
     isLowQualityFilename,

@@ -1863,13 +1863,17 @@ function getSniffingOffLabel() {
     : popupAppT('mediaSniffingOff', undefined, '媒体嗅探已关闭，点击恢复按钮即可开启');
 }
 
+function getYouTubePageTitle() {
+  return (currentTabTitle || '').replace(/\s+-\s+YouTube$/, '').trim();
+}
+
 function renderYouTubePage(page) {
   const card = document.getElementById('youtubePageMedia');
   if (!card) return;
-  card.hidden = !page || currentConfig.downloaderType !== 'gopeed';
+  card.hidden = !page || !globalThis.BackgroundShared.supportsYouTubePageDownload(currentConfig.downloaderType);
   if (card.hidden) return;
   const title = document.getElementById('youtubePageTitle');
-  title.textContent = (currentTabTitle || '').replace(/\s+-\s+YouTube$/, '') || page.url;
+  title.textContent = getYouTubePageTitle() || page.url;
   title.title = title.textContent;
   const typeLabels = {
     video: popupAppT('youTubeVideo', undefined, 'YouTube 视频'),
@@ -1880,6 +1884,9 @@ function renderYouTubePage(page) {
   document.getElementById('youtubePageUrl').textContent = page.url;
   const button = document.getElementById('sendYouTubePageBtn');
   button.disabled = button.dataset.sending === 'true';
+  if (!button.disabled) {
+    button.textContent = popupAppT('sendYouTubePage', [getDownloaderName(currentConfig)], '发送到 $1');
+  }
 }
 
 document.getElementById('copyYouTubePageBtn')?.addEventListener('click', async () => {
@@ -1891,23 +1898,30 @@ document.getElementById('copyYouTubePageBtn')?.addEventListener('click', async (
 
 document.getElementById('sendYouTubePageBtn')?.addEventListener('click', (event) => {
   const page = globalThis.BackgroundShared?.getYouTubePage(currentTabUrl);
-  if (!page || currentConfig.downloaderType !== 'gopeed') return;
+  const downloaderType = currentConfig.downloaderType;
+  if (!page || !globalThis.BackgroundShared.supportsYouTubePageDownload(downloaderType)) return;
+  const downloaderLabel = getDownloaderName(currentConfig);
   const button = event.currentTarget;
   if (button.dataset.sending === 'true') return;
   button.dataset.sending = 'true';
   button.disabled = true;
   button.textContent = popupAppT('sending', undefined, '发送中…');
-  chrome.runtime.sendMessage({ type: 'ADD_URL', url: page.url, youTubePage: true }, (res) => {
+  chrome.runtime.sendMessage({
+    type: 'ADD_URL',
+    url: page.url,
+    youTubePage: true,
+    downloaderType,
+    ...(downloaderType === 'fluxdown' ? { filename: getYouTubePageTitle() } : {}),
+  }, (res) => {
     const error = chrome.runtime.lastError?.message || res?.error;
     delete button.dataset.sending;
-    button.textContent = popupAppT('sendYouTubeToGopeed', undefined, '发送到 Gopeed');
     renderYouTubePage(globalThis.BackgroundShared?.getYouTubePage(currentTabUrl));
     if (res?.ok) {
       currentState.uiAlert = null;
       renderInlineAlert('mediaAlert');
       showToast(popupAppT('sent', undefined, '已发送'));
     } else {
-      currentState.uiAlert = { type: 'downloader-error', downloaderLabel: 'Gopeed', message: error || '' };
+      currentState.uiAlert = { type: 'downloader-error', downloaderLabel, message: error || '' };
       renderInlineAlert('mediaAlert', getUiAlertMessage(), { shake: true });
     }
   });
@@ -1926,7 +1940,7 @@ function renderMedia(mediaByTab, pausedTabs = [], mediaBlacklistBlockedTabs = []
   renderInlineAlert('mediaAlert');
   const youtubePage = globalThis.BackgroundShared?.getYouTubePage(currentTabUrl);
   renderYouTubePage(youtubePage);
-  const showYouTubePage = Boolean(youtubePage && currentConfig.downloaderType === 'gopeed');
+  const showYouTubePage = Boolean(youtubePage && globalThis.BackgroundShared.supportsYouTubePageDownload(currentConfig.downloaderType));
   const media = youtubePage || currentTabId == null ? [] : (mediaByTab?.[currentTabId] || []);
   const mediaKey = `${currentConfig.downloaderType}:${buildMediaRenderKey(media)}:${JSON.stringify(media.map((item) => item.pageTitle))}`;
   const mediaCount = media.length + Number(showYouTubePage);
@@ -1944,7 +1958,7 @@ function renderMedia(mediaByTab, pausedTabs = [], mediaBlacklistBlockedTabs = []
       : 'assets/empty-media.png';
   }
   if (showYouTubePage) {
-    summaryEl.textContent = popupAppT('youTubePageLink', undefined, '页面链接 · 由 Gopeed 解析');
+    summaryEl.textContent = popupAppT('youTubePageLink', [getDownloaderName(currentConfig)], '页面链接 · 由 $1 解析');
   } else if (isBlacklistBlocked) {
     summaryEl.textContent = blacklistBlockedLabel;
   } else if (isSniffingOff) {

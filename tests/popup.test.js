@@ -516,6 +516,18 @@ test('YouTube shows page information and sends the page URL from the media panel
   assert.equal(element('youtubePageMedia').hidden, true);
   assert.equal(element('mediaBadge').textContent, '0');
   assert.equal(element('mediaBadge').style.display, 'none');
+
+  popup.renderState({
+    config: { downloaderType: 'fluxdown', mediaSniffingBlacklist: '*' },
+    mediaBlacklistBlockedTabs: [1],
+  });
+  assert.equal(element('youtubePageMedia').hidden, false);
+  assert.equal(element('mediaBadge').textContent, '1');
+  assert.equal(button.textContent, '发送到 FluxDown');
+  button.click();
+  const fluxdownMessage = popup.chrome._sentMessages.findLast(({ type }) => type === 'ADD_URL');
+  assert.equal(fluxdownMessage.downloaderType, 'fluxdown');
+  assert.equal(fluxdownMessage.filename, 'Short title');
 });
 
 test('media tab can add the current site to the sniffing blacklist', async () => {

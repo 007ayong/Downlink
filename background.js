@@ -1978,7 +1978,7 @@ function observeTabScopedActionCall(result, operation, tabId) {
 function updateActionBadgeForTab(tabId, count, isPaused = false) {
   if (typeof tabId !== 'number' || tabId < 0) return;
   const isYouTubePage = youTubePageTabs.has(tabId);
-  const showYouTubePage = isYouTubePage && config.downloaderType === 'gopeed';
+  const showYouTubePage = isYouTubePage && shared.supportsYouTubePageDownload(config.downloaderType);
   const isCaptureDisabled = !config.autoCapture && !showYouTubePage;
   const badgeCount = isYouTubePage ? Number(showYouTubePage) : count;
   try {
@@ -2564,13 +2564,15 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         sendResponse({ ok: true });
         break;
       case 'ADD_URL':
-        if (msg.youTubePage && config.downloaderType !== 'gopeed') {
-          sendResponse({ ok: false, actionable: true, error: t('youTubeSelectGopeed', undefined, '请在设置中选择 Gopeed。') });
+        if (msg.youTubePage && (!shared.supportsYouTubePageDownload(config.downloaderType) ||
+            (msg.downloaderType && msg.downloaderType !== config.downloaderType))) {
+          sendResponse({ ok: false, actionable: true, error: t('youTubeDownloaderUnavailable', undefined, '请确认当前下载器支持发送 YouTube 链接。') });
           break;
         }
         sendResponse(await sendTask({
           url: msg.url,
           youTubePage: msg.youTubePage === true,
+          autoDetectFilename: msg.youTubePage === true,
           filename: msg.filename || filenameFromLanzouUrl(msg.url) || '',
           headers: msg.headers || {},
           method: msg.method || 'GET',

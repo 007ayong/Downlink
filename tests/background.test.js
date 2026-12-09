@@ -5331,6 +5331,49 @@ test('Gopeed sends a YouTube page through extension resolution before creating t
   assert.deepEqual(requests.map(({ path }) => path), ['/api/v1/extensions']);
 });
 
+test('FluxDown receives the YouTube page URL and a sanitized filename through its takeover endpoint', async () => {
+  const requests = [];
+  const background = loadBackgroundRuntime({
+    downloaderType: 'fluxdown',
+    fluxdownToken: 'test-token',
+    mediaSniffingBlacklist: '*',
+  }, {
+    fetch: async (url, { method, headers, body }) => {
+      requests.push({ url, method, headers: { ...headers }, body: JSON.parse(body) });
+      return { ok: true, json: async () => ({ success: true, message: 'download accepted' }) };
+    },
+  });
+  const message = {
+    type: 'ADD_URL',
+    url: 'https://www.youtube.com/shorts/example#fragment',
+    youTubePage: true,
+    downloaderType: 'fluxdown',
+    filename: 'Short: a title',
+    headers: { Cookie: 'private=1' },
+  };
+  const result = await invokeBackgroundMessage(background, message);
+  assert.equal(result.ok, true);
+  assert.equal(result.gid, undefined);
+  assert.deepEqual(requests, [{
+    url: 'http://127.0.0.1:17800/download',
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-FluxDown-Client': 'downlink',
+      'X-FluxDown-Token': 'test-token',
+    },
+    body: { url: 'https://www.youtube.com/shorts/example', filename: 'Short a title' },
+  }]);
+  const rejected = await invokeBackgroundMessage(background, { ...message, downloaderType: 'gopeed' });
+  assert.equal(rejected.ok, false);
+  assert.equal(requests.length, 1);
+  const withoutTitle = await invokeBackgroundMessage(background, { ...message, filename: '' });
+  assert.equal(withoutTitle.ok, true);
+  assert.deepEqual(requests.at(-1).body, { url: 'https://www.youtube.com/shorts/example' });
+  const state = await invokeBackgroundMessage(background, { type: 'GET_STATE' });
+  assert.deepEqual(Object.keys(state.tasks), []);
+});
+
 test('Gopeed manual URL send forwards method body and labels', async () => {
   let requestBody = null;
   const background = loadBackgroundRuntime(
@@ -7004,7 +7047,7 @@ test('removing a domain from media sniffing blacklist restores sniffing for that
   assert.equal(state.media[12].length, 1);
 });
 
-test('toolbar counts a Gopeed YouTube page independently of media sniffing', async () => {
+test('toolbar counts a supported YouTube page independently of media sniffing', async () => {
   const tab = { id: 12, active: true, url: 'https://www.youtube.com/watch?v=video' };
   const background = loadBackgroundRuntime({
     downloaderType: 'gopeed',
@@ -7019,7 +7062,7 @@ test('toolbar counts a Gopeed YouTube page independently of media sniffing', asy
 
   await invokeBackgroundMessage(background, { type: 'SAVE_CONFIG', config: { downloaderType: 'abdownload' } });
   assert.equal(badgeText(), '');
-  await invokeBackgroundMessage(background, { type: 'SAVE_CONFIG', config: { downloaderType: 'gopeed' } });
+  await invokeBackgroundMessage(background, { type: 'SAVE_CONFIG', config: { downloaderType: 'fluxdown' } });
   assert.equal(badgeText(), '1');
 
   await background.chrome._listeners.tabsOnUpdated(tab.id, { url: 'https://www.youtube.com/' });
