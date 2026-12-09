@@ -49,7 +49,7 @@
     <summary><span>本地规则</span><span id="local-rule-count" class="rule-count"></span></summary>
     <div class="rule-editor">
       <form id="rule-search-form">
-        <input id="rule-search" type="search" aria-label="搜索或添加规则" placeholder="搜索或输入域名、路径" aria-describedby="local-rule-feedback" autocomplete="off" spellcheck="false">
+        <input id="rule-search" type="search" aria-label="搜索或添加规则" placeholder="搜索规则或粘贴下载链接" aria-describedby="local-rule-feedback" autocomplete="off" spellcheck="false">
         <button id="add-rule" class="rule-icon" type="submit" title="添加本地规则" aria-label="添加本地规则">
           <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v12M4 10h12"></path></svg>
         </button>
@@ -58,7 +58,7 @@
       <p id="local-rule-empty" class="hint"></p>
       <p id="local-rule-feedback" role="status"></p>
     </div>
-    <p class="hint">输入纯域名可匹配该域名下所有非根路径，也可输入 example.com/download/ 限定路径。</p>
+    <p class="hint">粘贴完整 HTTP(S) 链接可提取域名和完整路径，确认后才保存。规则开头的 = 表示精确匹配路径。</p>
     <button id="reset-rules" type="button">恢复原有规则</button>
   </details>
 </section>

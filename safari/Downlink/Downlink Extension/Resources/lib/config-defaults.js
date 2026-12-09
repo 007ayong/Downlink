@@ -87,11 +87,13 @@
     const patterns = new Set();
     const escape = (literal) => literal.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     for (const entry of String(value || '').split(/[,\n]+/)) {
-      const rule = entry.trim();
+      const raw = entry.trim();
+      const exact = raw.startsWith('=');
+      const rule = exact ? raw.slice(1) : raw;
       const parts = /^(?:(https?):\/\/)?([^\s/?#@\\*]+)(\/[^\s?#\\]+)(?:\?([^\s&=#*]+=[^\s&#*]*))?$/i.exec(rule);
       if (!parts) continue;
       const [, protocol, host, path, parameter] = parts;
-      if (path.split('/').some((segment) => segment.includes('*') && segment !== '*')) continue;
+      if (!exact && path.split('/').some((segment) => segment.includes('*') && segment !== '*')) continue;
       const scheme = protocol?.toLowerCase() || 'https';
       let url;
       try {
@@ -100,9 +102,9 @@
         continue;
       }
       if (url.pathname === '/' || (url.hostname === '127.0.0.1' && url.pathname.startsWith('/downlink-dnr/'))) continue;
-      const prefix = url.pathname.endsWith('/');
+      const prefix = !exact && url.pathname.endsWith('/');
       const rulePath = prefix ? url.pathname.slice(0, -1) : url.pathname;
-      const segments = rulePath.split('/').map((segment) => segment === '*' ? '[^/?#]+' : escape(segment));
+      const segments = rulePath.split('/').map((segment) => !exact && segment === '*' ? '[^/?#]+' : escape(segment));
       const pathPattern = segments.join('/') + (prefix ? '(?:/[^?#]*)?' : '');
       const queryPattern = parameter
         ? `\\?(?:[^#]*&)?${escape(parameter)}(?:&[^#]*)?`

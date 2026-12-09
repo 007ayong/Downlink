@@ -20,6 +20,7 @@ class ViewController: NSViewController, NSWindowDelegate, WKNavigationDelegate, 
     private var lastSafariExtensionEnabled: Bool?
 
     private let sharedRules = UserDefaults(suiteName: "62XL762G8S.cc.winapps.downlink.rules")
+    private static let defaultRuleFeed = "https://raw.githubusercontent.com/007ayong/Downlink/master/safari-rules.json"
     private var ruleSyncInFlight = false
     private var ruleSyncTimer: Timer?
 
@@ -29,10 +30,15 @@ class ViewController: NSViewController, NSWindowDelegate, WKNavigationDelegate, 
         let rules: [String]
     }
 
+    private func ruleFeedSource(_ store: UserDefaults) -> String {
+        // An explicitly saved empty value disables the feed, whereas a missing value uses the default.
+        store.string(forKey: "ruleFeedURL") ?? Self.defaultRuleFeed
+    }
+
     private func showRules(_ status: String = "", localRequest: String = "", localError: Bool = false) {
         let snapshot = sharedRules?.dictionary(forKey: "remoteRuleSnapshot")
         let state: [String: String] = [
-            "source": sharedRules?.string(forKey: "ruleFeedURL") ?? "",
+            "source": sharedRules.map(ruleFeedSource) ?? "",
             "rules": sharedRules?.string(forKey: "localRules") ?? sharedRules?.string(forKey: "initialRules") ?? "",
             "version": snapshot?["version"] as? String ?? "",
             "status": status,
@@ -45,16 +51,19 @@ class ViewController: NSViewController, NSWindowDelegate, WKNavigationDelegate, 
     }
 
     private func validRule(_ rule: String) -> Bool {
+        let exact = rule.hasPrefix("=")
+        let pattern = exact ? String(rule.dropFirst()) : rule
         guard rule.utf8.count <= 512,
-              rule.range(of: #"^(?:(?:https?)://)?[a-zA-Z0-9.-]+(?::[0-9]+)?/[^\s?#,\\]+(?:\?[^\s&=#*,]+=[^\s&#*,]*)?$"#, options: [.regularExpression, .caseInsensitive]) != nil else { return false }
-        let path = rule.split(separator: "?", maxSplits: 1)[0]
+              pattern.range(of: #"^(?:(?:https?)://)?[a-zA-Z0-9.-]+(?::[0-9]+)?/[^\s?#,\\]+(?:\?[^\s&=#*,]+=[^\s&#*,]*)?$"#, options: [.regularExpression, .caseInsensitive]) != nil else { return false }
+        if exact { return true }
+        let path = pattern.split(separator: "?", maxSplits: 1)[0]
         return path.split(separator: "/").allSatisfy { !$0.contains("*") || $0 == "*" }
     }
 
     @objc private func syncRules() {
-        guard !ruleSyncInFlight, let shared = sharedRules,
-              let source = shared.string(forKey: "ruleFeedURL"),
-              let url = URL(string: source) else { return }
+        guard !ruleSyncInFlight, let shared = sharedRules else { return }
+        let source = ruleFeedSource(shared)
+        guard !source.isEmpty, let url = URL(string: source) else { return }
         ruleSyncInFlight = true
         showRules("正在同步…")
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
@@ -66,7 +75,7 @@ class ViewController: NSViewController, NSWindowDelegate, WKNavigationDelegate, 
             DispatchQueue.main.async {
                 guard let self = self else { return }
                 self.ruleSyncInFlight = false
-                guard shared.string(forKey: "ruleFeedURL") == source else {
+                guard self.ruleFeedSource(shared) == source else {
                     self.syncRules()
                     return
                 }
@@ -195,7 +204,7 @@ class ViewController: NSViewController, NSWindowDelegate, WKNavigationDelegate, 
             } else if payload["command"] == "sync-rules", let text = payload["source"] {
                 let source = text.trimmingCharacters(in: .whitespacesAndNewlines)
                 if source.isEmpty {
-                    shared.removeObject(forKey: "ruleFeedURL")
+                    shared.set("", forKey: "ruleFeedURL")
                     shared.removeObject(forKey: "remoteRuleSnapshot")
                     showRules("已停用在线规则")
                     return

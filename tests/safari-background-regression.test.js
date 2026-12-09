@@ -1066,3 +1066,109 @@ test('Safari early ZIP takeover uses the Lanzou URL filename without a metadata 
   assert.deepEqual(names, dispositions);
   assert.deepEqual(requests, []);
 });
+
+test('Safari host cleans pasted URLs in local rule add and edit fields before saving', () => {
+  const hostScript = fs.readFileSync(safariHostScriptPath, 'utf8');
+  class Element {
+    value = '';
+    children = [];
+    handlers = {};
+    classList = { toggle() {} };
+    setAttribute() {}
+    focus() {}
+    select() {}
+    append(...children) { this.children.push(...children); }
+    replaceChildren(...children) { this.children = children; }
+    addEventListener(type, handler) { this.handlers[type] = handler; }
+    dispatchEvent(event) {
+      this.handlers[event.type]?.({ ...event, currentTarget: this });
+    }
+  }
+  const elements = new Map();
+  const document = {
+    createElement: () => new Element(),
+    createElementNS: () => new Element(),
+    querySelector(selector) {
+      if (!elements.has(selector)) elements.set(selector, new Element());
+      return elements.get(selector);
+    },
+  };
+  const sent = [];
+  const context = {
+    document, URL, TextEncoder,
+    Event: class { constructor(type) { this.type = type; } },
+    webkit: { messageHandlers: { controller: { postMessage: (message) => sent.push(message) } } },
+  };
+  vm.runInNewContext(hostScript, context);
+  const input = document.querySelector('#rule-search');
+  const paste = (field, value) => {
+    let prevented = false;
+    field.handlers.paste({
+      currentTarget: field,
+      clipboardData: { getData: () => value },
+      preventDefault: () => { prevented = true; },
+    });
+    return prevented;
+  };
+
+  assert.ok(paste(input, ' https://Example.com/fetch?token=temporary&download=1#detail '));
+  assert.equal(input.value, 'example.com/fetch');
+  assert.equal(context.cleanPastedLocalRule('http://EXAMPLE.com:8080/get?key=temporary'), 'example.com:8080/get');
+  assert.equal(context.cleanPastedLocalRule('https:///example.com/file/'), '');
+  assert.equal(context.cleanPastedLocalRule('example.com/file/?token=temporary'), null);
+  const { buildSafariDownloadAllowlistPatterns } = require('../lib/config-defaults.js');
+  const matches = (rule, url) => buildSafariDownloadAllowlistPatterns(rule).some((pattern) => new RegExp(pattern).test(url));
+  const slashRule = context.cleanPastedLocalRule('https://example.com/file/?ticket=test');
+  assert.equal(slashRule, '=example.com/file/');
+  assert.ok(matches(slashRule, 'https://example.com/file/?ticket=new'));
+  assert.equal(matches(slashRule, 'https://example.com/file'), false);
+  assert.equal(matches(slashRule, 'https://example.com/file/other'), false);
+  assert.ok(matches('example.com/file/', 'https://example.com/file/other'));
+  const starRule = context.cleanPastedLocalRule('https://example.com/a/*/get?ticket=test');
+  assert.equal(starRule, '=example.com/a/*/get');
+  assert.ok(matches(starRule, 'https://example.com/a/*/get'));
+  assert.equal(matches(starRule, 'https://example.com/a/other/get'), false);
+  assert.ok(matches('example.com/a/*/get', 'https://example.com/a/other/get'));
+  assert.equal(sent.length, 0);
+  document.querySelector('#rule-search-form').handlers.submit({ preventDefault() {} });
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].rules, 'example.com/fetch');
+
+  const list = document.querySelector('#local-rule-list');
+  list.children[0].children[1].handlers.click();
+  const edit = list.children[0].children[0];
+  assert.ok(paste(edit, 'https://example.com/releases/a%20b?x=1#info'));
+  assert.equal(edit.value, 'example.com/releases/a%20b');
+  assert.equal(sent.length, 1);
+  assert.ok(paste(edit, 'https://user:secret@example.com/private'));
+  assert.equal(edit.value, 'example.com/releases/a%20b');
+  assert.ok(paste(edit, 'https://example.com/?token=temporary'));
+  assert.equal(edit.value, 'example.com/releases/a%20b');
+  assert.equal(paste(edit, 'example.com/get?download=1'), false);
+  assert.equal(paste(edit, 'example.com/releases/*/package'), false);
+  assert.equal(sent.length, 1);
+  edit.handlers.keydown({ key: 'Enter' });
+  assert.equal(sent[1].rules, 'example.com/releases/a%20b');
+});
+
+test('repository Safari rule feed preserves bundled defaults and shares the app auto-sync URL', () => {
+  const feed = require('../safari-rules.json');
+  const defaults = require('../lib/config-defaults.js');
+  const source = fs.readFileSync(safariViewControllerPath, 'utf8');
+  assert.equal(feed.schemaVersion, 1);
+  assert.equal(typeof feed.version, 'string');
+  assert.ok(feed.version.length);
+  assert.ok(feed.rules.length <= 32);
+  const lanzouRule = '=developer4.lanrar.com/file/';
+  assert.deepEqual(feed.rules, [...defaults.DEFAULT_SAFARI_DOWNLOAD_ALLOWLIST.split(', '), lanzouRule]);
+  const [lanzouPattern] = defaults.buildSafariDownloadAllowlistPatterns(lanzouRule);
+  const matches = (url) => new RegExp(lanzouPattern).test(url);
+  assert.ok(matches('https://developer4.lanrar.com/file/?fixture&toolsdown'));
+  assert.equal(matches('https://developer4.lanrar.com/file/other'), false);
+  assert.equal(matches('https://developer3.lanrar.com/file/'), false);
+  assert.equal(defaults.buildSafariDownloadAllowlistPatterns(feed.rules.join(', ')).length, feed.rules.length);
+  assert.ok(source.includes('https://raw.githubusercontent.com/007ayong/Downlink/master/safari-rules.json'));
+  assert.match(source, /store\.string\(forKey: "ruleFeedURL"\) \?\? Self\.defaultRuleFeed/);
+  assert.match(source, /shared\.set\("", forKey: "ruleFeedURL"\)/);
+  assert.match(source, /didFinish navigation:[^]*?syncRules\(\)[^]*?scheduledTimer\(withTimeInterval: 3600, repeats: true\)/);
+});

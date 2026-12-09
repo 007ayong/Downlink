@@ -88,9 +88,42 @@ function normalizeLocalRule(value) {
 }
 
 function isValidLocalRule(query) {
+    const exact = query.startsWith('=');
+    const rule = exact ? query.slice(1) : query;
     return new TextEncoder().encode(query).length <= 512
-        && /^(?:https?:\/\/)?[a-z0-9.-]+(?::[0-9]+)?\/[^\s?#,\\]+(?:\?[^\s&=#*,]+=[^\s&#*,]*)?$/i.test(query)
-        && query.split('?')[0].split('/').every((part) => !part.includes('*') || part === '*');
+        && /^(?:https?:\/\/)?[a-z0-9.-]+(?::[0-9]+)?\/[^\s?#,\\]+(?:\?[^\s&=#*,]+=[^\s&#*,]*)?$/i.test(rule)
+        && (exact || rule.split('?')[0].split('/').every((part) => !part.includes('*') || part === '*'));
+}
+
+function cleanPastedLocalRule(text) {
+    const raw = text.trim();
+    if (!/^https?:\/\//i.test(raw)) return null;
+    if (!/^https?:\/\/[^/?#]/i.test(raw) || /[\s\\]/.test(raw)) return '';
+    try {
+        const url = new URL(raw);
+        if (url.username || url.password || url.pathname === '/') return '';
+        const exact = url.pathname.endsWith('/') || url.pathname.includes('*');
+        const rule = (exact ? '=' : '') + url.host + url.pathname;
+        return isValidLocalRule(rule) ? rule : '';
+    } catch {
+        return '';
+    }
+}
+
+function cleanLocalRulePaste(event) {
+    const pasted = event.clipboardData?.getData('text/plain');
+    if (!pasted) return;
+    const rule = cleanPastedLocalRule(pasted);
+    if (rule === null) return;
+    event.preventDefault();
+    if (!rule) {
+        showLocalRuleFeedback('请粘贴带有具体路径、且不含用户名或密码的 HTTP(S) 链接。', true);
+        return;
+    }
+    const input = event.currentTarget;
+    input.value = rule;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    showLocalRuleFeedback('已提取域名和路径，请确认后保存。');
 }
 
 function editLocalRule(row, rule) {
@@ -120,6 +153,7 @@ function editLocalRule(row, rule) {
         accept.disabled = !isValidLocalRule(value) || (value !== rule && draftRules.includes(value));
     };
     input.addEventListener('input', validate);
+    input.addEventListener('paste', cleanLocalRulePaste);
     input.addEventListener('keydown', (event) => {
         if (event.isComposing) return;
         if (event.key === 'Enter') confirm();
@@ -188,6 +222,7 @@ function showRules(state) {
     document.querySelector('#rule-status').textContent = [status, state.version && '在线版本 ' + state.version].filter(Boolean).join(' · ');
 }
 
+ruleSearch.addEventListener('paste', cleanLocalRulePaste);
 ruleSearch.addEventListener('input', () => {
     showLocalRuleFeedback('');
     renderLocalRules();
