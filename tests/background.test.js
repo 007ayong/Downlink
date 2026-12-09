@@ -297,6 +297,8 @@ function loadBackgroundRuntime(storedConfig = {}, options = {}) {
     Buffer,
     AbortController,
     TextDecoder,
+    TextEncoder,
+    btoa,
     URL,
     URLSearchParams,
     setTimeout: options.setTimeout || setTimeout,
@@ -7432,4 +7434,267 @@ test('repeat generic Bilibili m4s response keeps the known track type', async ()
     assert.equal(track().mime, kind + '/mp4');
     assert.equal(manager.getState().media[tabId].length, 1);
   }
+});
+
+test('FluxDown sends captured downloads directly with request context', async () => {
+  const requests = [];
+  const background = loadBackgroundRuntime({
+    downloaderType: 'fluxdown',
+    fluxdownToken: 'access-key',
+    autoCapture: true,
+    captureExtensions: 'zip',
+  }, {
+    fetch: async (url, options) => {
+      requests.push({ url, options });
+      return Response.json({ success: true, message: 'download accepted' });
+    },
+  });
+  const url = 'https://example.com/file.zip';
+  await invokeSendHeaders(background, {
+    url,
+    method: 'GET',
+    tabId: 3,
+    requestHeaders: [
+      { name: 'Cookie', value: 'session=123' },
+      { name: 'Referer', value: 'https://example.com/files' },
+      { name: 'Range', value: 'bytes=0-100' },
+    ],
+  });
+  await invokeDownloadCreated(background, {
+    id: 1, url, filename: 'file.zip', state: 'in_progress', totalBytes: 1024,
+  });
+  assert.equal(requests.length, 1);
+  const [request] = requests;
+  assert.equal(request.url, 'http://127.0.0.1:17800/download');
+  assert.equal(request.options.headers['X-FluxDown-Client'], 'downlink');
+  assert.equal(request.options.headers['X-FluxDown-Token'], 'access-key');
+  assert.deepEqual(JSON.parse(request.options.body), {
+    url,
+    filename: 'file.zip',
+    referrer: 'https://example.com/files',
+    cookies: 'session=123',
+    fileSize: 1024,
+  });
+  const after = await invokeBackgroundMessage(background, { type: 'GET_STATE' });
+  assert.equal(Object.keys(after.tasks).length, 0);
+  assert.equal(Object.keys(after.pending).length, 0);
+});
+
+test('FluxDown connection test checks service identity and access key without a download URL', async () => {
+  const requests = [];
+  const background = loadBackgroundRuntime({}, {
+    fetch: async (url, options) => {
+      requests.push({ url, options });
+      if (url.endsWith('/ping')) {
+        return Response.json({ success: true, app: 'FluxDown', version: '0.5.2' });
+      }
+      const valid = options.headers['X-FluxDown-Token'] === 'correct';
+      return Response.json({
+        success: false,
+        message: valid ? 'invalid download payload: missing field url' : 'invalid or missing token',
+      }, { status: valid ? 400 : 401 });
+    },
+  });
+  const config = { downloaderType: 'fluxdown', fluxdownUrl: 'https://example.com/flux/' };
+  const success = await invokeBackgroundMessage(background, {
+    type: 'TEST_CONNECTION', config: { ...config, fluxdownToken: 'correct' },
+  });
+  assert.equal(success.ok, true);
+  assert.equal(success.message, 'FluxDown 0.5.2');
+  assert.deepEqual(requests.map(({ url }) => url), [
+    'https://example.com/flux/ping',
+    'https://example.com/flux/download',
+  ]);
+  assert.equal(requests[1].options.body, '{}');
+  assert.equal(requests[1].options.redirect, 'error');
+
+  const failure = await invokeBackgroundMessage(background, {
+    type: 'TEST_CONNECTION', config: { ...config, fluxdownToken: 'wrong' },
+  });
+  assert.equal(failure.ok, false);
+  assert.equal(failure.error, 'invalid or missing token');
+});
+
+test('FluxDown encodes explicit POST bodies and omits an empty access key', async () => {
+  let request;
+  const background = loadBackgroundRuntime({ downloaderType: 'fluxdown' }, {
+    fetch: async (_url, options) => {
+      request = options;
+      return Response.json({ success: true });
+    },
+  });
+  const body = 'name=下载';
+  const result = await invokeBackgroundMessage(background, {
+    type: 'ADD_URL',
+    url: 'https://example.com/download',
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body,
+  });
+  assert.equal(result.ok, true);
+  assert.equal(request.headers['X-FluxDown-Token'], undefined);
+  const payload = JSON.parse(request.body);
+  assert.equal(payload.method, 'POST');
+  assert.deepEqual(payload.body, {
+    kind: 'raw',
+    bytesB64: Buffer.from(body).toString('base64'),
+    contentType: 'application/x-www-form-urlencoded',
+  });
+});
+
+test('FluxDown submits a valid video and audio pair in one takeover request', async () => {
+  const requests = [];
+  const background = loadBackgroundRuntime({ downloaderType: 'fluxdown' }, {
+    fetch: async (_url, options) => {
+      requests.push(JSON.parse(options.body));
+      return Response.json({ success: true });
+    },
+  });
+  const pageUrl = 'https://example.com/watch';
+  const { mediaManager } = background.__backgroundTestHooks;
+  const sharedHeaders = { referer: pageUrl, cookie: 'session=1', 'user-agent': 'test-agent' };
+  const video = {
+    id: 'video', kind: 'video', tabId: 1, pageUrl, filename: 'video.m4s',
+    resourceUrl: 'https://cdn.example.com/video.m4s',
+    headers: { ...sharedHeaders, authorization: 'video-only' },
+  };
+  const audio = {
+    id: 'audio', kind: 'audio', tabId: 1, pageUrl, filename: 'audio.m4s',
+    resourceUrl: 'https://cdn.example.com/audio.m4s',
+    headers: { ...sharedHeaders, authorization: 'audio-only' },
+  };
+  mediaManager.upsertMediaResource(video);
+  mediaManager.upsertMediaResource(audio);
+  mediaManager.upsertMediaResource({
+    ...audio, id: 'other-tab', tabId: 2, resourceUrl: 'https://cdn.example.com/other.m4s',
+  });
+  const type = 'ADD_FLUXDOWN_MEDIA_MERGE';
+  for (const ids of [['video'], ['video', 'other-tab']]) {
+    assert.equal((await invokeBackgroundMessage(background, { type, ids })).ok, false);
+  }
+  assert.equal(requests.length, 0);
+
+  const result = await invokeBackgroundMessage(background, {
+    type, ids: ['audio', 'video'], filename: 'My video',
+  });
+  assert.equal(result.ok, true);
+  assert.deepEqual(requests, [{
+    url: video.resourceUrl,
+    audioUrl: audio.resourceUrl,
+    filename: 'My video',
+    referrer: pageUrl,
+    cookies: 'session=1',
+    headers: { 'user-agent': 'test-agent' },
+  }]);
+
+  const otherHost = { ...audio, id: 'other-host', resourceUrl: 'https://audio.example.net/audio.m4s' };
+  mediaManager.upsertMediaResource(otherHost);
+  assert.equal((await invokeBackgroundMessage(background, {
+    type, ids: ['video', 'other-host'], filename: 'My video',
+  })).ok, true);
+  assert.equal(requests[1].audioUrl, otherHost.resourceUrl);
+  assert.equal(requests[1].cookies, undefined);
+  assert.deepEqual(requests[1].headers, { 'user-agent': 'test-agent' });
+});
+
+test('FluxDown leaves form downloads in the browser and replays only the final GET after a redirect', async () => {
+  const requests = [];
+  const background = loadBackgroundRuntime({
+    downloaderType: 'fluxdown', autoCapture: true, captureExtensions: 'zip',
+  }, {
+    fetch: async (_url, options) => {
+      requests.push(JSON.parse(options.body));
+      return Response.json({ success: true });
+    },
+  });
+  const sourceUrl = 'https://example.com/export.zip';
+  const fileUrl = 'https://cdn.example.net/report.zip';
+  const headers = [
+    { name: 'content-disposition', value: 'attachment; filename="report.zip"' },
+    { name: 'content-type', value: 'application/zip' },
+  ];
+  await invokeSendHeaders(background, {
+    url: sourceUrl, tabId: 1, method: 'POST',
+    requestHeaders: [{ name: 'cookie', value: 'source-session=1' }],
+  });
+  await invokeResponseHeaders(background, {
+    url: sourceUrl, tabId: 1, type: 'main_frame', method: 'POST', statusCode: 200,
+    responseHeaders: headers,
+  });
+  await invokeDownloadCreated(background, {
+    id: 29, url: sourceUrl, filename: 'export.zip', state: 'in_progress',
+  });
+  assert.deepEqual(background.chrome._downloadCalls.cancel, []);
+  assert.deepEqual(requests, []);
+
+  await invokeResponseHeaders(background, {
+    url: sourceUrl, tabId: 1, type: 'main_frame', method: 'POST', statusCode: 302,
+    responseHeaders: [{ name: 'location', value: fileUrl }],
+  });
+  await invokeResponseHeaders(background, {
+    url: fileUrl, tabId: 1, type: 'main_frame', method: 'GET', statusCode: 200,
+    responseHeaders: headers,
+  });
+  await invokeDeterminingFilename(background, {
+    id: 30, url: sourceUrl, finalUrl: fileUrl, filename: 'report.zip', state: 'in_progress',
+  });
+  assert.deepEqual(background.chrome._downloadCalls.cancel, [30]);
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].url, fileUrl);
+  assert.equal(requests[0].method, undefined);
+  assert.equal(requests[0].cookies, undefined);
+});
+
+test('FluxDown surfaces takeover errors and preserves existing tracked tasks after a successful send', async () => {
+  let status = 403;
+  const background = loadBackgroundRuntime({ downloaderType: 'fluxdown' }, {
+    fetch: async () => Response.json(
+      status === 403 ? { success: false, message: 'setup required' } : { success: true },
+      { status },
+    ),
+  });
+  const send = () => invokeBackgroundMessage(background, { type: 'ADD_URL', url: 'https://example.com/file.zip' });
+  const denied = await send();
+  assert.equal(denied.ok, false);
+  assert.equal(denied.error, 'setup required');
+  const state = await invokeBackgroundMessage(background, { type: 'GET_STATE' });
+  assert.equal(state.uiAlert.type, 'downloader-error');
+  assert.equal(state.uiAlert.message, 'setup required');
+
+  vm.runInContext("tasks.previous = { gid: 'previous', provider: 'motrix', status: 'active' };", background);
+  status = 200;
+  assert.equal((await send()).ok, true);
+  assert.equal(vm.runInContext('tasks.previous.gid', background), 'previous');
+});
+
+test('a failed automatic FluxDown handoff keeps the cancelled download available for manual retry', async () => {
+  let attempts = 0;
+  const background = loadBackgroundRuntime({
+    downloaderType: 'fluxdown', autoCapture: true, captureExtensions: 'zip',
+  }, {
+    fetch: async () => {
+      attempts++;
+      return attempts === 1
+        ? Response.json({ success: false, message: 'invalid or missing token' }, { status: 401 })
+        : Response.json({ success: true });
+    },
+  });
+  const url = 'https://example.com/manual-retry.zip';
+  await invokeDownloadCreated(background, {
+    id: 32, url, filename: 'manual-retry.zip', state: 'in_progress',
+  });
+  const state = await invokeBackgroundMessage(background, { type: 'GET_STATE' });
+  assert.deepEqual(background.chrome._downloadCalls.cancel, [32]);
+  assert.equal(attempts, 1);
+  const [pending] = Object.values(state.pending);
+  assert.equal(pending.url, url);
+  assert.equal(state.uiAlert.message, 'invalid or missing token');
+
+  const result = await invokeBackgroundMessage(background, {
+    type: 'CONFIRM_DOWNLOAD', key: pending.key, filename: pending.filename,
+  });
+  assert.equal(result.ok, true);
+  assert.equal(attempts, 2);
+  const after = await invokeBackgroundMessage(background, { type: 'GET_STATE' });
+  assert.equal(Object.keys(after.pending).length, 0);
 });

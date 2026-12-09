@@ -1036,11 +1036,12 @@ test('existing Safari allowlists inherit GitHub defaults and can remove them', (
   assert.equal(rules.some(({ regexFilter }) => new RegExp(regexFilter).test(url)), false);
 });
 
-test('Safari early ZIP takeover uses the Lanzou URL filename without a metadata request', async () => {
+test('Safari early ZIP and EXE takeover uses Lanzou URL filenames without metadata requests', async () => {
   const source = readSafariBackground();
   const requests = [];
   let serverFilename = '';
-  const dispositions = ['真实文件名.zip', 'server.zip'];
+  const exeFilename = '二级MS Office无纸化考试模拟软件.exe';
+  const dispositions = ['真实文件名.zip', 'server.zip', exeFilename, exeFilename];
   const names = [];
   const context = {
     ...require('../filename-logic.js'),
@@ -1063,6 +1064,10 @@ test('Safari early ZIP takeover uses the Lanzou URL filename without a metadata 
   await context.captureSafariUrlDirectly({ url, tabId: 1 });
   serverFilename = 'server.zip';
   await context.captureSafariUrlDirectly({ url, tabId: 2 });
+  serverFilename = '';
+  const exeUrl = 'https://exe2.webgetstore.com/5edac4ef72a594de490f89737e4bfdaf/6b1965cd/2018/11/10/5eb1272591639365ca9077c506ad3c02.exe?fn=%E4%BA%8C%E7%BA%A7MS%20Office%E6%97%A0%E7%BA%B8%E5%8C%96%E8%80%83%E8%AF%95%E6%A8%A1%E6%8B%9F%E8%BD%AF%E4%BB%B6.exe';
+  await context.captureSafariUrlDirectly({ url: exeUrl, tabId: 3 });
+  await context.captureSafariUrlDirectly({ url: exeUrl.replace('exe2.webgetstore.com', 'cdn.example.net'), tabId: 4 });
   assert.deepEqual(names, dispositions);
   assert.deepEqual(requests, []);
 });

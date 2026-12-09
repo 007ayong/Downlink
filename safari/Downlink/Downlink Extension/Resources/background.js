@@ -106,6 +106,8 @@ const DEFAULT_CONFIG = {
   motrixNextSecret: '',
   gopeedApi: 'http://127.0.0.1:9999',
   gopeedToken: '',
+  fluxdownUrl: 'http://127.0.0.1:17800',
+  fluxdownToken: '',
   motrixSilent: false,
   gopeedSilent: false,
   externalLauncherName: 'AB DM',
@@ -878,6 +880,7 @@ async function safariLocalServiceFetch(url, options = {}) {
   const headers = Object.fromEntries(new Headers(options.headers || {}).entries());
   const response = await sendSafariNativeMessage({
     type: 'LOCAL_HTTP_REQUEST',
+    ...(options.redirect === 'error' ? { rejectRedirects: true } : {}),
     url: String(url),
     method: String(options.method || 'GET').toUpperCase(),
     headers,
@@ -1839,7 +1842,10 @@ async function captureBrowserDownloadItem(item = {}, reason = 'browser-download:
   }
   const marked = markedUrls.get(url) || markedUrls.get(item.url);
   const cachedResponse = getCachedResponseHeaders(url, item.url);
-  const requestMeta = requestHeadersCache.get(url) || requestHeadersCache.get(item.url) || {};
+  const finalRequestMeta = requestHeadersCache.get(url);
+  const requestMeta = finalRequestMeta || requestHeadersCache.get(item.url) || {};
+  const fluxdown = config.downloaderType === 'fluxdown';
+  if (fluxdown && String(requestMeta.method || 'GET').toUpperCase() !== 'GET') return false;
   if (isDownloadInterceptionBlockedForSource(
     marked?.sourcePageUrl,
     requestMeta.sourcePageUrl,
@@ -1898,7 +1904,7 @@ async function captureBrowserDownloadItem(item = {}, reason = 'browser-download:
     return false;
   }
 
-  const reqHeaders = requestMeta.headers || {};
+  const reqHeaders = (fluxdown && url !== item.url ? finalRequestMeta?.headers : requestMeta.headers) || {};
   const filename = resolveCapturedFilename(
     lanzouFilename || headerPreferredFilename || urlPreferredFilename || browserFilename || markedPreferredFilename || classification.filename || headerFilename || urlFilename || '',
     {
@@ -1933,12 +1939,7 @@ async function captureBrowserDownloadItem(item = {}, reason = 'browser-download:
     addedAt: Date.now(),
   };
 
-  if (shouldConfirmBeforeSend()) {
-    await enqueuePendingDownload(taskInfo);
-    return true;
-  }
-
-  await sendTask(taskInfo, {}, { openPopupOnFailure: true });
+  await queueOrSendCapturedDownload(taskInfo, { retainOnFailure: true });
   return true;
 }
 
@@ -1975,12 +1976,24 @@ function discardResponseCaptureClaim(...urls) {
     });
 }
 
-async function queueOrSendCapturedDownload(taskInfo, { openPopupOnFailure = true, openPendingSurface = true, shouldReportFailure } = {}) {
+async function queueOrSendCapturedDownload(taskInfo, {
+  openPopupOnFailure = true,
+  openPendingSurface = true,
+  shouldReportFailure,
+  retainOnFailure = false,
+} = {}) {
   if (shouldConfirmBeforeSend()) {
     const key = await enqueuePendingDownload(taskInfo, { openSurface: openPendingSurface });
     return { ok: true, pending: true, key };
   }
-  return sendTask(taskInfo, {}, { openPopupOnFailure, shouldReportFailure });
+  const retainFailedCapture = retainOnFailure && config.downloaderType === 'fluxdown';
+  const result = await sendTask(taskInfo, {}, {
+    openPopupOnFailure: openPopupOnFailure && !retainFailedCapture,
+    shouldReportFailure,
+  });
+  if (result.ok || !retainFailedCapture || shouldReportFailure?.() === false) return result;
+  const key = await enqueuePendingDownload(taskInfo, { openSurface: openPopupOnFailure && openPendingSurface });
+  return { ok: true, pending: true, key };
 }
 
 async function resolveSafariDownloadMetadata(url, headers, referrer, { sourceFilename = '', downloadFilename = '' } = {}) {
@@ -2786,6 +2799,10 @@ const downloaderClients = downloaders.createClients({
   getConfig: () => config,
   notify,
   onTaskAccepted: ({ provider, gid, taskInfo, status, trackable }) => {
+    if (provider === 'fluxdown') {
+      clearUiAlert();
+      return;
+    }
     for (const [oldGid, task] of Object.entries(tasks)) {
       if (!task?.gid || task.status === 'paused') continue;
       delete tasks[oldGid];
@@ -2858,6 +2875,7 @@ const {
   testNeatdmConnection,
   testMotrixNextConnection,
   testGopeedConnection,
+  testFluxdownConnection,
 } = downloaderClients;
 
 async function hydrateSafariTaskRequestContext(taskInfo = {}) {
@@ -3660,7 +3678,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       case 'ADD_URL':
         sendResponse(await sendTask({
           url: msg.url,
-          filename: msg.filename || '',
+          filename: msg.filename || filenameFromLanzouUrl(msg.url) || '',
           headers: msg.headers || {},
           method: msg.method || 'GET',
           body: typeof msg.body === 'string' ? msg.body : undefined,
@@ -3696,9 +3714,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         }));
         break;
       }
+      case 'ADD_FLUXDOWN_MEDIA_MERGE':
       case 'ADD_RAYBURST_MEDIA_COLLECTION': {
-        if (config.downloaderType !== 'motrixnext') {
-          sendResponse({ ok: false, unsupported: true, error: t('rayburstMergeOnly', undefined, '智能合并仅支持 Rayburst') });
+        const fluxdown = msg.type === 'ADD_FLUXDOWN_MEDIA_MERGE';
+        if (config.downloaderType !== (fluxdown ? 'fluxdown' : 'motrixnext')) {
+          const error = fluxdown
+            ? t('fluxdownMergeOnly', undefined, '请选择 FluxDown 后再提交合并任务。')
+            : t('rayburstMergeOnly', undefined, '智能合并仅支持 Rayburst');
+          sendResponse({ ok: false, unsupported: true, error });
           break;
         }
         const ids = Array.isArray(msg.ids) ? [...new Set(msg.ids.map(String))] : [];
@@ -3712,12 +3735,25 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           sendResponse({ ok: false, unsupported: true, error: t('rayburstMergeUnrecognized', undefined, '部分所选资源无法识别为音频或视频') });
           break;
         }
-        const hydratedTracks = await Promise.all(tracks.map(async ({ media, type }) => (
+        const video = tracks.find((track) => track.type === 'video')?.media;
+        const filename = msg.filename || video?.filename || '';
+        if (fluxdown) {
+          const audio = tracks.find((track) => track.type === 'audio')?.media;
+          if (tracks.length !== 2 || !video || !audio || video.tabId !== audio.tabId
+            || video.resourceUrl === audio.resourceUrl) {
+            sendResponse({ ok: false, error: t('rayburstMergeSelectionHint', undefined, '请选择一条视频和一条音频') });
+            break;
+          }
+          const audioTrack = await hydrateSafariTaskRequestContext(mediaResourceToRayburstTrack(audio, 'audio'));
+          sendResponse(await sendTask({ ...mediaResourceToRayburstTrack(video, 'video'), filename, audioTrack }));
+          break;
+        }
+        const hydratedTracks = await Promise.all(tracks.map(({ media, type }) =>
           hydrateSafariTaskRequestContext(mediaResourceToRayburstTrack(media, type))
-        )));
+        ));
         sendResponse(await sendRayburstCollection(
           hydratedTracks,
-          msg.filename || tracks.find((track) => track.type === 'video')?.media?.filename || '',
+          filename,
           msg.format,
           msg.connectionConfig,
         ));
@@ -3970,6 +4006,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           sendResponse(result);
           break;
         }
+        if (testConfig.downloaderType === 'fluxdown') {
+          const result = await testFluxdownConnection(testConfig);
+          if (result.ok) clearUiAlert();
+          sendResponse(result);
+          break;
+        }
         if (testConfig.downloaderType === 'gopeed') {
           const result = await testGopeedConnection(testConfig);
           if (result?.ok) clearUiAlert();
@@ -4099,7 +4141,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     url,
     filename: filenameFromLanzouUrl(url) || url.split('?')[0].split('/').pop() || '',
     headers: reqHeaders,
-    method: requestHeadersCache.get(url)?.method || 'GET',
+    method: config.downloaderType === 'fluxdown' ? 'GET' : requestHeadersCache.get(url)?.method || 'GET',
     referrer: reqHeaders.referer || tab?.url || '',
     sourceTabId: tab?.id,
     sourceWindowId: tab?.windowId,

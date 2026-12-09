@@ -38,13 +38,14 @@ It supports multiple downloaders and lets you switch between them in settings, s
 - [Motrix](https://github.com/agalwood/motrix)
 - [Rayburst](https://github.com/AnInsomniacy/rayburst)
 - [Gopeed](https://github.com/GopeedLab/gopeed)
+- [FluxDown](https://github.com/zerx-lab/FluxDown)
 - [AB DM](https://github.com/amir1376/ab-download-manager)
 - [Neat Download Manager](https://www.neatdownloadmanager.com/index.php/en/)
 
 ## Main Features
 
 - **Download takeover**: take over tasks after the browser confirms the download response and forward them to the currently configured downloader; manual sending via the popup or right-click menu is also supported
-- **Multiple downloaders**: built-in adapters for Aria2, Motrix, Rayburst, Gopeed, AB DM, and NeatDM, switchable in settings with one click
+- **Multiple downloaders**: built-in adapters for Aria2, Motrix, Rayburst, Gopeed, FluxDown, AB DM, and NeatDM, switchable in settings with one click
 - **Smart detection**: identify common file downloads by extension and response type; optionally keep files below a size threshold in the browser to reduce downloader task noise
 - **Media capture**: listen for audio and video requests on webpages, then preview and send the resources from the media panel
 - **Header passthrough**: forward critical request headers such as Cookie, Referer, and authorization headers for downloads that rely on login state or anti-leech checks
@@ -225,6 +226,12 @@ Required fields:
 - Secret, optional. Leaving it empty means Rayburst `extensionApiSecret` is not configured; in that state the HTTP API disables authentication and connection checks still succeed.
 
 Downlink sends directly to the local Rayburst HTTP receiver with `POST /add`, using a request body like `{ "url": "...", "filename": "...", "referer": "...", "cookie": "..." }`. `filename` is included when the browser captures it or the media panel detects it, and `referer` and `cookie` are included when the browser captured those request headers. Rayburst mode does not use extension-side confirmation, pause/resume, or progress controls.
+
+### FluxDown
+
+Select **FluxDown** in Downlink settings, enter the API URL (default `http://127.0.0.1:17800`), enter the access key if required, and click **Test connection**. Keep FluxDown or its server running with the download takeover API enabled.
+
+Downlink sends intercepted normal downloads directly to FluxDown. FluxDown handles confirmation and shows download progress. Select one video track and one audio track in the media panel and click **Merge download** to send both tracks to FluxDown, which handles the output format.
 
 ### Gopeed
 

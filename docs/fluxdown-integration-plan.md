@@ -1,6 +1,6 @@
 # FluxDown 适配器接入方案
 
-> 状态：**方案待评审，尚未改动任何代码**
+> 状态：**HTTP 接管已接入，Downlink 直接投递，确认由 FluxDown 处理**。当前配置和投递行为见[下载器通讯参数整理](downloader-communication-params.md#fluxdown)。下文保留原始调研与实施计划。
 > 调研对象：[zerx-lab/FluxDown](https://github.com/zerx-lab/FluxDown) v0.5.2（2026-10-01 发布）
 > 调研方式：读取上游仓库源码与官方文档（`native/api/`、`fluxDown/`、`native/agent/src/nmh.rs`、`website-v2/src/content/docs/`）
 

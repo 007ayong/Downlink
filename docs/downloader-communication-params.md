@@ -9,6 +9,7 @@
 | Aria2 | HTTP JSON-RPC | `http://localhost:6800/jsonrpc` | RPC 地址、RPC 密钥 | JSON-RPC params 中的 `token:<secret>` | `aria2.addUri` |
 | Rayburst（原 MotrixNext） | HTTP | `http://127.0.0.1:29110/add` | 端口、密钥 | `Authorization: Bearer <secret>` | 协议能力检查后 `POST /add` |
 | Gopeed | HTTP API | `http://127.0.0.1:9999/api/v1/tasks` | API 地址、Token | `X-Api-Token: <token>` | `POST /api/v1/tasks` |
+| FluxDown | HTTP | `http://127.0.0.1:17800` | API 地址、访问密钥 | `X-FluxDown-Client: downlink`，有密钥时附带 `X-FluxDown-Token` | `POST /download` |
 | AB DM | HTTP | `http://localhost:15151/start-headless-download` 或 `/add` | 主机、端口、静默模式 | 无 | `POST /add` 或 `POST /start-headless-download` |
 | NeatDM | WebSocket | `ws://127.0.0.1:10007/download` | 不开放配置 | WebSocket 子协议 `neatextension.v1` | 发送文本协议消息 |
 
@@ -408,6 +409,20 @@ Content-Type: application/json
 GET http://<externalLauncherHost>:<externalLauncherPort>/queues
 ```
 
+## FluxDown
+
+| 配置字段 | 默认值 | 说明 |
+| --- | --- | --- |
+| `downloaderType` | `fluxdown` | 选择 FluxDown 适配器 |
+| `fluxdownUrl` | `http://127.0.0.1:17800` | HTTP 或 HTTPS 服务地址 |
+| `fluxdownToken` | 空 | FluxDown 服务要求密钥时填写 |
+
+`POST /download` 发送 JSON，包含 `url`，可附带 `filename`、`saveDir`（调用方提供目录时）、`referrer`、`cookies`、允许转发的 `headers`、`fileSize` 和 `mimeType`。调用方提供非 GET 方法及文本请求体时，请求体按 UTF-8 编码为 Base64 后放入 `body.bytesB64`。没有请求体的非 GET 浏览器下载留在浏览器处理。表单跳转后的最终 GET 下载仍可接管。
+
+合并下载通过同一个 `POST /download` 发送视频 `url` 与独立的 `audioUrl`。双轨使用共同的请求头，不向不同来源的轨道转发 Cookie、Authorization 或自定义请求头。FluxDown 负责下载、合并和输出格式。
+
+连接测试先用 `GET /ping` 校验 FluxDown 身份，再用缺少 URL 的请求验证接管接口和访问密钥。该请求只触发参数校验。投递超时为 15 秒，探活和接管接口校验各有 4 秒超时。FluxDown 受理后返回成功，下载进度在 FluxDown 中查看。
+
 ## NeatDM
 
 ### 配置参数
@@ -501,5 +516,6 @@ Content-Disposition: attachment; filename="file.zip"
 | Aria2 | 支持 | 默认进入；开启 `aria2Silent` 后直接发送 | 发送到 Aria2，可带文件名和请求头 |
 | Rayburst | 支持 | 不进入，直接发送 | 直接 `POST /add` |
 | Gopeed | 支持 | 默认进入；开启 `gopeedSilent` 后直接发送 | 直接发送到 Gopeed，补齐媒体请求头 |
+| FluxDown | 支持 | 直接发送，由 FluxDown 处理确认 | 直接发给 FluxDown 处理 |
 | AB DM | 支持 | 不进入扩展确认面板；普通任务按模式选择端点 | 媒体任务固定 `/start-headless-download` |
 | NeatDM | 支持 | 不进入扩展确认面板，直接发送 WebSocket 消息 | 根据资源类型推断 `media` 或 `hls` |

@@ -919,6 +919,13 @@
     }
     .rayburst-format-trigger:hover { background: var(--bg3); }
     .rayburst-format-trigger:focus-visible,
+    .rayburst-format-picker[hidden],
+    .fluxdown-merge-format-hint[hidden] { display: none; }
+    .fluxdown-merge-format-hint {
+      grid-column: 1 / -1;
+      font-size: 11px;
+      color: var(--text-3);
+    }
     .rayburst-format-picker.open .rayburst-format-trigger {
       border-color: var(--accent);
       box-shadow: 0 0 0 2px var(--accent-bg);
@@ -2092,6 +2099,7 @@ body:has(#panel-settings.active) .host-service-notice { display: none; }
         <option value="mkv">MKV</option>
       </select>
     </div>
+    <span class="fluxdown-merge-format-hint" id="fluxdownMergeFormatHint" data-i18n="fluxdownMergeFormatHint" hidden>输出格式由 FluxDown 的「视频流输出格式」设置决定</span>
   </div>
 </div>
 
@@ -2125,6 +2133,7 @@ body:has(#panel-settings.active) .host-service-notice { display: none; }
         <option value="motrix">Motrix</option>
         <option value="motrixnext">Rayburst</option>
         <option value="gopeed">Gopeed</option>
+        <option value="fluxdown">FluxDown</option>
         <option value="abdownload">AB DM</option>
         <option value="neatdm">NeatDM</option>
       </select>
@@ -2266,6 +2275,18 @@ body:has(#panel-settings.active) .host-service-notice { display: none; }
     <div class="settings-row col settings-test-row gopeed-only settings-hidden">
       <div class="conn-result" id="connResultGopeed"></div>
       <button class="btn btn-ghost settings-test-button" id="testGopeedBtn" data-i18n="connectionTest">连接测试</button>
+    </div>
+    <div class="settings-row col fluxdown-only settings-hidden">
+      <label for="cfgFluxdownUrl"><span data-i18n="settingsFluxdownUrl">FluxDown API 地址</span> <span class="settings-sub" data-i18n="settingsFluxdownUrlSub">填写启用了下载接管接口的服务地址</span></label>
+      <input class="settings-input wide" id="cfgFluxdownUrl" type="text" placeholder="http://127.0.0.1:17800"/>
+    </div>
+    <div class="settings-row col fluxdown-only settings-hidden">
+      <label for="cfgFluxdownToken"><span data-i18n="settingsFluxdownToken">FluxDown 访问密钥</span> <span class="settings-sub" data-i18n="settingsFluxdownTokenSub">FluxDown 服务要求访问密钥时填写</span></label>
+      <input class="settings-input wide" id="cfgFluxdownToken" type="password"/>
+    </div>
+    <div class="settings-row col settings-test-row fluxdown-only settings-hidden">
+      <div class="conn-result" id="connResultFluxdown"></div>
+      <button class="btn btn-ghost settings-test-button" id="testFluxdownBtn" data-i18n="connectionTest">连接测试</button>
     </div>
     <div class="settings-row col settings-test-row neatdm-only settings-hidden">
       <div class="conn-result" id="connResultNeatdm"></div>

@@ -629,7 +629,7 @@ function createMediaFact(iconName, text, className = '') {
 }
 
 function supportsMediaMerge(provider = currentConfig.downloaderType) {
-  return provider === 'motrixnext' || (provider === 'motrix' && !isSafariPopupRuntime());
+  return provider === 'fluxdown' || provider === 'motrixnext' || (provider === 'motrix' && !isSafariPopupRuntime());
 }
 
 function rayburstMergeTrackType(item = {}) {
@@ -913,6 +913,11 @@ function updateRayburstMergeControls(media = []) {
   }
   const selected = media.filter((item) => selectedRayburstMediaIds.has(item.id));
   if (bar) bar.hidden = !enabled || selected.length === 0;
+  const usesFluxdownFormat = currentConfig.downloaderType === 'fluxdown';
+  const formatPicker = document.getElementById('rayburstMergeFormatPicker');
+  const formatHint = document.getElementById('fluxdownMergeFormatHint');
+  if (formatPicker) formatPicker.hidden = usesFluxdownFormat;
+  if (formatHint) formatHint.hidden = !usesFluxdownFormat;
   const types = selected.map(rayburstMergeTrackType).sort();
   const selectedVideo = selected.find((item) => rayburstMergeTrackType(item) === 'video');
   const selectedAudio = selected.find((item) => rayburstMergeTrackType(item) === 'audio');
@@ -1190,6 +1195,9 @@ function getConnectionCheckSignature(cfg = currentConfig) {
       cfg.gopeedToken || '',
     ].join('|');
   }
+  if (cfg.downloaderType === 'fluxdown') {
+    return ['fluxdown', cfg.fluxdownUrl || 'http://127.0.0.1:17800', cfg.fluxdownToken || ''].join('|');
+  }
   if (cfg.downloaderType === 'motrix') return 'motrix';
   if (cfg.downloaderType === 'neatdm') return 'neatdm';
   return '';
@@ -1229,6 +1237,7 @@ function updateSettingsVisibility(type = currentConfig.downloaderType) {
   const isAbDownload = type === 'abdownload';
   const isMotrixNext = type === 'motrixnext';
   const isGopeed = type === 'gopeed';
+  const isFluxdown = type === 'fluxdown';
   const isNeatdm = type === 'neatdm';
   const showAria2SaveLocations = isAria2 && !!currentConfig.aria2CustomSaveEnabled;
   document.querySelectorAll('.tasks-toolbar').forEach((el) => el.classList.toggle('settings-hidden', !isAria2));
@@ -1245,6 +1254,7 @@ function updateSettingsVisibility(type = currentConfig.downloaderType) {
   document.getElementById('safariMotrixNotice')?.classList.toggle('settings-hidden', !isSafari || type !== 'motrix');
   document.querySelectorAll('.motrixnext-only').forEach((el) => el.classList.toggle('settings-hidden', !isMotrixNext));
   document.querySelectorAll('.gopeed-only').forEach((el) => el.classList.toggle('settings-hidden', !isGopeed));
+  document.querySelectorAll('.fluxdown-only').forEach((el) => el.classList.toggle('settings-hidden', !isFluxdown));
   document.querySelectorAll('.neatdm-only').forEach((el) => el.classList.toggle('settings-hidden', !isNeatdm));
   // Safari exposes no shortcut-management page or WebExtension API equivalent.
   // Do not offer a control that would otherwise fall back to Chromium's internal URL.
@@ -2369,6 +2379,25 @@ document.getElementById('testGopeedBtn').addEventListener('click', () => {
   });
 });
 
+document.getElementById('testFluxdownBtn')?.addEventListener('click', () => {
+  const resultEl = document.getElementById('connResultFluxdown');
+  const testConfig = getTestConnectionConfig();
+  const signature = getConnectionCheckSignature(testConfig);
+  updateHeaderStatusDisplay({ cfg: testConfig, state: 'checking' });
+  resultEl.className = 'conn-result';
+  resultEl.textContent = popupAppT('downloaderConnecting', ['FluxDown'], 'FluxDown 连接中…');
+  resultEl.style.display = 'block';
+  chrome.runtime.sendMessage({ type: 'TEST_CONNECTION', config: testConfig }, (res) => {
+    const failed = chrome.runtime.lastError || !res?.ok;
+    if (getConnectionCheckSignature(getTestConnectionConfig()) !== signature) return;
+    updateHeaderStatusDisplay({ cfg: testConfig, state: failed ? 'offline' : 'online', message: res?.message });
+    resultEl.className = failed ? 'conn-result fail' : 'conn-result ok';
+    resultEl.textContent = failed
+      ? res?.error || getConnectionFailureMessage('FluxDown')
+      : popupAppT('connectedEndpoint', [res.message], res.message);
+  });
+});
+
 document.getElementById('testNeatdmBtn').addEventListener('click', () => {
   const resultEl = document.getElementById('connResultNeatdm');
   const testConfig = getTestConnectionConfig();
@@ -2469,9 +2498,11 @@ document.getElementById('mergeRayburstMediaBtn').addEventListener('click', async
     filename: rayburstOutputBasename(filenameInput?.value) || rayburstDefaultMergeBasename(selected),
     format: formatSelect?.value === 'mkv' ? 'mkv' : 'mp4',
   };
-  const message = provider === 'motrix'
-    ? { type: 'ADD_MOTRIX_MEDIA_MERGE', ...merge }
-    : {
+  let message = { type: 'ADD_MOTRIX_MEDIA_MERGE', ...merge };
+  if (provider === 'fluxdown') {
+    message = { type: 'ADD_FLUXDOWN_MEDIA_MERGE', ids: merge.ids, filename: merge.filename };
+  } else if (provider === 'motrixnext') {
+    message = {
       type: 'ADD_RAYBURST_MEDIA_COLLECTION',
       ...merge,
       connectionConfig: {
@@ -2479,14 +2510,19 @@ document.getElementById('mergeRayburstMediaBtn').addEventListener('click', async
         motrixNextSecret: currentConfig.motrixNextSecret,
       },
     };
+  }
   chrome.runtime.sendMessage(message, (res) => {
     if (res?.ok) {
       selectedRayburstMediaIds.clear();
       if (filenameInput) filenameInput.dataset.videoId = '';
       document.querySelectorAll('[data-select-media-id]').forEach((checkbox) => { checkbox.checked = false; });
-      showToast(provider === 'motrix'
-        ? popupAppT('motrixMergeSent', undefined, '已发送到 Motrix 合并下载')
-        : popupAppT('rayburstMergeSent', undefined, '已发送到 Rayburst 合并下载'));
+      const messages = {
+        motrix: ['motrixMergeSent', '已发送到 Motrix 合并下载'],
+        motrixnext: ['rayburstMergeSent', '已发送到 Rayburst 合并下载'],
+        fluxdown: ['fluxdownMergeSent', '已发送到 FluxDown 合并下载'],
+      };
+      const [key, fallback] = messages[provider];
+      showToast(popupAppT(key, undefined, fallback));
     } else {
       showToast(res?.error || popupAppT('sendToDownloaderFailed', undefined, '发送到下载器失败。'));
     }

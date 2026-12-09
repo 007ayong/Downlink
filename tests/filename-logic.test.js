@@ -158,6 +158,17 @@ test('Lanzou ZIP hints replace opaque path names but not real server filenames',
   const raw = 'https://zip3.webgetstore.com/archive/edb0eb4255f672e9e839a92691477f5c.zip';
   const url = raw + '?fn=' + encodeURIComponent('报告+C++.zip');
   assert.equal(filenameFromLanzouUrl(url), '报告+C++.zip');
+  assert.equal(filenameFromLanzouUrl(url.replace('zip3.', 'zip27.')), '报告+C++.zip');
+  const exe = url.replace('zip3.', 'exe19.').replaceAll('.zip', '.exe');
+  assert.equal(filenameFromLanzouUrl(exe), '报告+C++.exe');
+  assert.equal(filenameFromLanzouUrl(exe.replace('exe19.', 'zip19.')), '');
+  const alternateZip = url.replace('zip3.webgetstore.com', 'cdn.example.net');
+  assert.equal(filenameFromLanzouUrl(alternateZip), '报告+C++.zip');
+  assert.equal(filenameFromLanzouUrl(alternateZip, 'server-name.zip'), 'server-name.zip');
+  const alternateExe = exe.replace('exe19.webgetstore.com/archive/', 'cdn.example.net/5edac4ef72a594de490f89737e4bfdaf/6b1965cd/2018/11/10/');
+  assert.equal(filenameFromLanzouUrl(alternateExe), '报告+C++.exe');
+  assert.equal(filenameFromLanzouUrl(alternateExe.replace('/2018/11/10/', '/files/')), '');
+  assert.equal(filenameFromLanzouUrl(alternateZip.replace('/archive/', '/files/')), '');
   assert.equal(filenameFromLanzouUrl(url, 'server-name.zip'), 'server-name.zip');
   assert.equal(filenameFromLanzouUrl(url, 'server-name'), 'server-name');
   assert.equal(filenameFromLanzouUrl(url, 'edb0eb4255f672e9e839a92691477f5c.zip'), '报告+C++.zip');
@@ -166,7 +177,7 @@ test('Lanzou ZIP hints replace opaque path names but not real server filenames',
     'name\u0000.zip', 'evil.zip?x=', 'file.zip', ' name.zip', 'name.zip ']) {
     assert.equal(filenameFromLanzouUrl(raw + '?fn=' + encodeURIComponent(bad)), '', bad);
   }
-  for (const bad of [raw, url + '&fn=other.zip', url.replace('zip3.webgetstore.com', 'zip3.webgetstore.com.invalid'),
+  for (const bad of [raw, url + '&fn=other.zip', url.replace('zip3.webgetstore.com/archive/', 'zip3.webgetstore.com.invalid/files/'),
     url.replace('https:', 'http:'), url.replace('zip3.webgetstore.com', 'zip3.webgetstore.com:444'),
     url.replace('edb0eb4255f672e9e839a92691477f5c.zip', 'ordinary.zip')]) {
     assert.equal(filenameFromLanzouUrl(bad), '', bad);

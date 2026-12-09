@@ -28,6 +28,7 @@
     aria2: { label: (cfg) => cfg.aria2Label || 'Aria2' },
     motrixnext: { label: () => 'Rayburst' },
     gopeed: { label: () => 'Gopeed' },
+    fluxdown: { label: () => 'FluxDown' },
     abdownload: { label: () => 'AB DM' },
     neatdm: { label: () => 'NeatDM' },
   };
@@ -110,14 +111,15 @@
       }
     }
 
-    async function fetchWithTimeout(url, options = {}, timeoutMs = EXTERNAL_LAUNCHER_TIMEOUT_MS) {
+    async function fetchWithTimeout(url, options = {}, timeoutMs = EXTERNAL_LAUNCHER_TIMEOUT_MS, readResponse) {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), timeoutMs);
       try {
-        return await fetchRequest(url, {
+        const response = await fetchRequest(url, {
           ...options,
           signal: controller.signal,
         });
+        return readResponse ? await readResponse(response) : response;
       } finally {
         clearTimeout(timer);
       }
@@ -871,6 +873,128 @@
       return headers;
     }
 
+    function buildFluxdownEndpoint(config, route) {
+      const endpoint = new URL(config.fluxdownUrl?.trim() || 'http://127.0.0.1:17800');
+      if (!['http:', 'https:'].includes(endpoint.protocol) || endpoint.username || endpoint.password ||
+          endpoint.search || endpoint.hash) {
+        throw new Error(t('fluxdownInvalidUrl', undefined, '请输入有效的 FluxDown HTTP 或 HTTPS 服务地址'));
+      }
+      endpoint.pathname = endpoint.pathname.replace(/\/+$/, '') + route;
+      return endpoint.href;
+    }
+
+    async function requestFluxdown(config, route, payload) {
+      let endpoint;
+      try {
+        endpoint = buildFluxdownEndpoint(config, route);
+      } catch {
+        throw new Error(t('fluxdownInvalidUrl', undefined, '请输入有效的 FluxDown HTTP 或 HTTPS 服务地址'));
+      }
+      const options = { redirect: 'error', credentials: 'omit', cache: 'no-store' };
+      if (payload) {
+        const token = config.fluxdownToken?.trim();
+        options.method = 'POST';
+        options.headers = {
+          'Content-Type': 'application/json',
+          'X-FluxDown-Client': 'downlink',
+          ...(token ? { 'X-FluxDown-Token': token } : {}),
+        };
+        options.body = JSON.stringify(payload);
+      }
+      const result = await fetchWithTimeout(endpoint, options, payload?.url ? 15000 : 4000, async (response) => {
+        const redirected = response.redirected || (response.status >= 300 && response.status < 400);
+        const data = redirected ? null : await response.json().catch(() => null);
+        return { response, data, redirected };
+      }).catch(() => { throw new Error(buildConnectionFailureText('FluxDown')); });
+      const { response, data, redirected } = result;
+      if (redirected) {
+        throw new Error(t('fluxdownBadResponse', undefined, 'FluxDown 返回了无效响应'));
+      }
+      if (response.status === 401 || response.status === 403) {
+        throw new Error(data?.message || t('fluxdownAccessDenied', undefined, 'FluxDown 拒绝访问，请检查访问密钥和 API 设置'));
+      }
+      return { response, data };
+    }
+
+    async function testFluxdownConnection(config) {
+      try {
+        const ping = await requestFluxdown(config, '/ping');
+        if (!ping.response.ok || ping.data?.success !== true || ping.data.app !== 'FluxDown') {
+          throw new Error(t('fluxdownBadResponse', undefined, 'FluxDown 返回了无效响应'));
+        }
+        // The takeover endpoint authenticates before rejecting the missing URL.
+        const probe = await requestFluxdown(config, '/download', {});
+        if (probe.response.status !== 400 || probe.data?.success !== false ||
+            !/^invalid download payload|^url is required/i.test(probe.data?.message || '')) {
+          throw new Error(t('fluxdownTakeoverUnavailable', undefined, 'FluxDown 下载接管接口不可用，请检查 API 设置'));
+        }
+        const version = typeof ping.data.version === 'string' ? ping.data.version : '';
+        return { ok: true, mode: 'fluxdown', message: version ? `FluxDown ${version}` : 'FluxDown' };
+      } catch (error) {
+        return { ok: false, mode: 'fluxdown', error: error.message };
+      }
+    }
+
+    async function sendToFluxdown(taskInfo, extraOpts, config) {
+      try {
+        const audioTrack = taskInfo.audioTrack;
+        const audioUrl = audioTrack ? rayburstHttpUrl(audioTrack.url) : '';
+        const videoUrl = audioTrack ? rayburstHttpUrl(taskInfo.url) : taskInfo.url;
+        if (audioTrack && (!audioUrl || !videoUrl || audioUrl === videoUrl)) {
+          return { ok: false, unsupported: true, error: t('rayburstMergeUnrecognized', undefined, '部分所选资源无法识别为音频或视频') };
+        }
+        const requestHeaders = buildStreamingRequestHeaders(taskInfo);
+        const explicitReferrer = sanitizeRayburstHeaderValue(taskInfo.referrer);
+        if (explicitReferrer) requestHeaders.referer = explicitReferrer;
+        if (audioTrack) {
+          const audioHeaders = buildStreamingRequestHeaders(audioTrack);
+          const audioReferrer = sanitizeRayburstHeaderValue(audioTrack.referrer);
+          if (audioReferrer) audioHeaders.referer = audioReferrer;
+          const sameOrigin = new URL(videoUrl).origin === new URL(audioUrl).origin;
+          // FluxDown has a single request context for the two tracks.
+          for (const [name, value] of Object.entries(requestHeaders)) {
+            const credential = name === 'cookie' || name === 'authorization' || name.startsWith('x-');
+            if (audioHeaders[name] !== value || (!sameOrigin && credential)) delete requestHeaders[name];
+          }
+        }
+        const { cookie, referer, ...headers } = requestHeaders;
+        const filename = taskInfo.filename?.split(/[\\/]/).pop();
+        const method = String(taskInfo.method || 'GET').toUpperCase();
+        const payload = {
+          url: videoUrl,
+          ...(audioUrl ? { audioUrl } : {}),
+          ...(filename ? { filename } : {}),
+          ...(extraOpts.dir ? { saveDir: extraOpts.dir } : {}),
+          ...(referer ? { referrer: referer } : {}),
+          ...(cookie ? { cookies: cookie } : {}),
+          ...(Object.keys(headers).length ? { headers } : {}),
+          ...(taskInfo.size > 0 ? { fileSize: Number(taskInfo.size) } : {}),
+          ...(taskInfo.mime ? { mimeType: taskInfo.mime } : {}),
+          ...(method !== 'GET' ? { method } : {}),
+        };
+        if (method !== 'GET' && typeof taskInfo.body === 'string') {
+          let bytes = '';
+          for (const byte of new TextEncoder().encode(taskInfo.body)) bytes += String.fromCharCode(byte);
+          const contentType = taskInfo.headers?.['content-type'];
+          payload.body = {
+            kind: 'raw',
+            bytesB64: btoa(bytes),
+            ...(contentType ? { contentType } : {}),
+          };
+        }
+        const { response, data } = await requestFluxdown(config, '/download', payload);
+        if (!response.ok || data?.success !== true) {
+          throw new Error(data?.message || (response.ok
+            ? t('fluxdownBadResponse', undefined, 'FluxDown 返回了无效响应')
+            : `FluxDown HTTP ${response.status}`));
+        }
+        notify(t('sentToLabel', ['FluxDown'], '已发送到 FluxDown'), filename || taskInfo.url.slice(0, 80));
+        return { ok: true };
+      } catch (error) {
+        return { ok: false, actionable: true, error: error.message };
+      }
+    }
+
     function getGopeedStreamProtocol(taskInfo = {}) {
       return taskInfo.streamProtocol || streamProtocolOf(taskInfo.url, taskInfo.mime, taskInfo.filename);
     }
@@ -1179,8 +1303,8 @@
       const headers = normalizeRequestHeaders(taskInfo.headers || {});
       const referrer = taskInfo.referrer || headers.referer || '';
       const origin = taskInfo.origin || headers.origin || deriveOrigin(taskInfo.url, referrer);
-      const filename = taskInfo.autoDetectFilename && !taskInfo.filename
-        ? ''
+      const filename = taskInfo.audioTrack || (taskInfo.autoDetectFilename && !taskInfo.filename)
+        ? taskInfo.filename || ''
         : ensureFilenameExtension(taskInfo.filename || '', taskInfo.url, taskInfo.mime || '');
       const downloadPage = taskInfo.downloadPage || referrer || '';
       const contentDisposition = taskInfo.contentDisposition || headers['content-disposition'] || '';
@@ -1232,6 +1356,9 @@
       const config = getConfig();
       const normalizedTask = normalizeTaskInfo(taskInfo, extraOpts);
       const provider = config.downloaderType || 'aria2';
+      if (normalizedTask.audioTrack && provider !== 'fluxdown') {
+        return { ok: false, unsupported: true, error: t('fluxdownMergeOnly', undefined, '请选择 FluxDown 后再提交合并任务。') };
+      }
       let result;
       if (provider === 'motrix') result = await globalThis.DownlinkMotrix.send(normalizedTask);
       else if (provider === 'abdownload') result = await sendToExternalLauncher(normalizedTask, extraOpts);
@@ -1239,6 +1366,7 @@
         result = await sendToMotrixNext(normalizedTask, providerContext.motrixNextConnectionConfig);
       }
       else if (provider === 'gopeed') result = await sendToGopeed(normalizedTask, extraOpts);
+      else if (provider === 'fluxdown') result = await sendToFluxdown(normalizedTask, extraOpts, config);
       else if (provider === 'neatdm') result = await sendToNeatdm(normalizedTask);
       else result = await sendToAria2(normalizedTask, extraOpts);
 
@@ -1247,7 +1375,7 @@
           provider,
           gid: result.gid || '',
           taskInfo: normalizedTask,
-          status: provider === 'gopeed' ? 'sent' : 'active',
+          status: ['gopeed', 'fluxdown'].includes(provider) ? 'sent' : 'active',
           trackable: provider === 'motrix' || provider === 'aria2' || provider === 'gopeed',
         });
       }
@@ -1266,6 +1394,7 @@
       testNeatdmConnection,
       testMotrixNextConnection,
       testGopeedConnection,
+      testFluxdownConnection,
     };
   }
 

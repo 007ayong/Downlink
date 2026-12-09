@@ -1868,6 +1868,8 @@ test('aria2 test connection sends the current form config', () => {
     motrixNextSecret: '',
     gopeedApi: 'http://127.0.0.1:9999',
     gopeedToken: '',
+    fluxdownUrl: 'http://127.0.0.1:17800',
+    fluxdownToken: '',
     motrixSilent: false,
     gopeedSilent: false,
     externalLauncherName: 'AB DM',
@@ -1928,6 +1930,8 @@ test('AB DM test connection sends the current form config', () => {
     motrixNextSecret: '',
     gopeedApi: 'http://127.0.0.1:9999',
     gopeedToken: '',
+    fluxdownUrl: 'http://127.0.0.1:17800',
+    fluxdownToken: '',
     motrixSilent: false,
     gopeedSilent: false,
     externalLauncherName: 'AB DM',
@@ -2146,6 +2150,8 @@ test('settings controller collects every visible config field from the form', ()
     motrixNextSecret: 'motrix-secret',
     gopeedApi: 'http://127.0.0.1:9999',
     gopeedToken: '',
+    fluxdownUrl: 'http://127.0.0.1:17800',
+    fluxdownToken: '',
     motrixSilent: false,
     gopeedSilent: true,
     externalLauncherName: 'AB DM',
@@ -2722,6 +2728,37 @@ test('Motrix uses the smart merge controls and sends the selected pair and forma
   });
 });
 
+test('FluxDown submits the selected pair and leaves the output format to FluxDown', async () => {
+  const pageUrl = 'https://example.com/watch';
+  const video = { id: 'video', kind: 'video', duration: 60, width: 1280, height: 720,
+    filename: 'movie.mp4', resourceUrl: 'https://cdn.example.com/video.mp4', pageUrl };
+  const audio = { id: 'audio', kind: 'audio', duration: 60,
+    filename: 'track.m4a', resourceUrl: 'https://cdn.example.com/audio.m4a', pageUrl };
+  const popup = loadPopupRuntime({
+    state: { config: { downloaderType: 'fluxdown' }, media: { 1: [video, audio] } },
+    tabUrl: pageUrl,
+    messageResponses: { ADD_FLUXDOWN_MEDIA_MERGE: { ok: true } },
+  });
+  await new Promise(resolve => setTimeout(resolve, 0));
+  await new Promise(resolve => setTimeout(resolve, 0));
+  const { document } = popup;
+  const cards = document.getElementById('mediaList').children;
+  const checkbox = cards[0].querySelector('[data-select-media-id]');
+  checkbox.checked = true;
+  checkbox._listeners.change[0]();
+  assert.equal(cards[1].querySelector('[data-select-media-id]').checked, true);
+  const button = document.getElementById('mergeRayburstMediaBtn');
+  assert.equal(button.disabled, false);
+  document.getElementById('rayburstMergeFilename').value = 'my movie';
+  assert.equal(document.getElementById('rayburstMergeFormatPicker').hidden, true);
+  assert.equal(document.getElementById('fluxdownMergeFormatHint').hidden, false);
+  button.click();
+  const message = popup.chrome._sentMessages.findLast(item => item?.type === 'ADD_FLUXDOWN_MEDIA_MERGE');
+  assert.deepEqual(JSON.parse(JSON.stringify(message)), {
+    type: 'ADD_FLUXDOWN_MEDIA_MERGE', ids: ['video', 'audio'], filename: 'my movie',
+  });
+});
+
 for (const [provider, label] of [['motrix', 'Motrix'], ['motrixnext', 'Rayburst']]) {
   test(`${label} matches Bilibili CDN tracks in either direction before durations are available`, async () => {
     const pageUrl = 'https://www.bilibili.com/video/example';
@@ -2811,3 +2848,20 @@ for (const provider of ['motrix', 'motrixnext']) {
     assert.equal(mergeButton.disabled, false);
   });
 }
+
+test('FluxDown uses the supplied provider icon and tests the current form settings', () => {
+  const popup = loadPopupRuntime();
+  const logo = popup.getHeaderLogoSrc({ downloaderType: 'fluxdown' });
+  assert.equal(logo, 'assets/provider-icons/fluxdown.png');
+  assert.ok(fs.existsSync(path.join(__dirname, '..', logo)));
+
+  popup.document.getElementById('cfgDownloaderType').value = 'fluxdown';
+  popup.document.getElementById('cfgFluxdownUrl').value = 'http://localhost:17801';
+  popup.document.getElementById('cfgFluxdownToken').value = 'live-key';
+  popup.document.getElementById('testFluxdownBtn').click();
+  const message = popup.chrome._sentMessages.findLast((entry) => entry?.type === 'TEST_CONNECTION');
+  const { config } = message;
+  assert.equal(config.downloaderType, 'fluxdown');
+  assert.equal(config.fluxdownUrl, 'http://localhost:17801');
+  assert.equal(config.fluxdownToken, 'live-key');
+});

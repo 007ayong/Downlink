@@ -538,6 +538,8 @@
         motrixNextSecret: document.getElementById('cfgMotrixNextSecret').value.trim(),
         gopeedApi: document.getElementById('cfgGopeedApi').value.trim() || 'http://127.0.0.1:9999',
         gopeedToken: document.getElementById('cfgGopeedToken').value.trim(),
+        fluxdownUrl: document.getElementById('cfgFluxdownUrl')?.value.trim() || 'http://127.0.0.1:17800',
+        fluxdownToken: document.getElementById('cfgFluxdownToken')?.value.trim() || '',
         motrixSilent: document.getElementById('cfgMotrixSilent').checked,
         gopeedSilent: document.getElementById('cfgGopeedSilent').checked,
         externalLauncherName: AB_DM_NAME,
@@ -583,7 +585,9 @@
         cfg.motrixNextPort !== prevCfg.motrixNextPort ||
         cfg.motrixNextSecret !== prevCfg.motrixNextSecret ||
         cfg.gopeedApi !== prevCfg.gopeedApi ||
-        cfg.gopeedToken !== prevCfg.gopeedToken
+        cfg.gopeedToken !== prevCfg.gopeedToken ||
+        cfg.fluxdownUrl !== (prevCfg.fluxdownUrl || 'http://127.0.0.1:17800') ||
+        cfg.fluxdownToken !== (prevCfg.fluxdownToken || '')
       );
       chrome.runtime.sendMessage({ type: 'SAVE_CONFIG', config: cfg }, (res) => {
         if (!res?.ok || chrome.runtime?.lastError) {
@@ -652,6 +656,8 @@
       setControlValue('cfgGopeedApi', normalizedCfg.gopeedApi || 'http://127.0.0.1:9999');
       setControlValue('cfgGopeedToken', normalizedCfg.gopeedToken || '');
       document.getElementById('cfgMotrixSilent').checked = !!normalizedCfg.motrixSilent;
+      setControlValue('cfgFluxdownUrl', normalizedCfg.fluxdownUrl || 'http://127.0.0.1:17800');
+      setControlValue('cfgFluxdownToken', normalizedCfg.fluxdownToken || '');
       document.getElementById('cfgGopeedSilent').checked = !!normalizedCfg.gopeedSilent;
       setControlValue('cfgLauncherPort', normalizedCfg.externalLauncherPort || '15151');
       document.getElementById('cfgAbDownloadSilent').checked = !!normalizedCfg.abDownloadSilent;
@@ -705,6 +711,8 @@
         'cfgMotrixNextSecret',
         'cfgGopeedApi',
         'cfgGopeedToken',
+        'cfgFluxdownUrl',
+        'cfgFluxdownToken',
         'cfgLauncherPort',
         ...(hideSmallDownloadSettings ? [] : ['cfgSmallDownloadThresholdMb']),
       ].forEach((id) => {

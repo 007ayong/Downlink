@@ -26,6 +26,8 @@ const POPUP_DEFAULT_CONFIG = {
   motrixNextSecret: '',
   gopeedApi: 'http://127.0.0.1:9999',
   gopeedToken: '',
+  fluxdownUrl: 'http://127.0.0.1:17800',
+  fluxdownToken: '',
   motrixSilent: false,
   gopeedSilent: false,
   externalLauncherName: 'AB DM',

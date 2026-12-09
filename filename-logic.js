@@ -149,21 +149,25 @@
     }
   }
 
-  // Known Lanzou ZIP CDN: the URL path ends in an opaque ID while fn names the download.
-  // Keep this out of general URL parsing so it cannot affect captures on other sites.
+  // Lanzou download links can move between CDN domains. On unfamiliar hosts,
+  // accept fn only for the observed archive and dated executable path layouts.
   function filenameFromLanzouUrl(url = '', serverFilename = '') {
     try {
       const target = new URL(url);
-      if (target.protocol !== 'https:' || target.host !== 'zip3.webgetstore.com' ||
-          target.username || target.password) return '';
+      if (target.protocol !== 'https:' || target.port || target.username || target.password) return '';
       const pathFilename = filenameFromUrl(target.href);
-      if (!/^[a-f0-9]{32}\.zip$/i.test(pathFilename)) return '';
+      const ext = extOf(pathFilename);
+      const node = /^(zip|exe)\d+\.webgetstore\.com$/.exec(target.host);
+      if (!/^[a-f0-9]{32}\.(zip|exe)$/i.test(pathFilename)) return '';
+      const knownLayout = /^\/archive\/[a-f0-9]{32}\.zip$/i.test(target.pathname) ||
+        /^\/[a-f0-9]{32}\/[a-f0-9]{8}\/\d{4}\/\d{2}\/\d{2}\/[a-f0-9]{32}\.exe$/i.test(target.pathname);
+      if (node ? node[1] !== ext : !knownLayout) return '';
       const names = target.searchParams.getAll('fn');
       if (names.length !== 1) return '';
       const name = names[0];
       const unsafe = /[\\/:*?"<>|\x00-\x1F\x7F-\x9F]|%[a-f0-9]{2}/i;
       if (!name || name.length > 255 || name !== name.trim() || unsafe.test(name) ||
-          !/\.zip$/i.test(name) || isLowQualityFilename(name)) return '';
+          name.includes('\uFFFD') || extOf(name) !== ext || isLowQualityFilename(name)) return '';
       if (serverFilename && !unsafe.test(serverFilename) && !isLowQualityFilename(serverFilename)) return serverFilename;
       return name;
     } catch {

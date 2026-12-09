@@ -39,6 +39,8 @@ const DEFAULT_CONFIG = {
   motrixNextSecret: '',
   gopeedApi: 'http://127.0.0.1:9999',
   gopeedToken: '',
+  fluxdownUrl: 'http://127.0.0.1:17800',
+  fluxdownToken: '',
   motrixSilent: false,
   gopeedSilent: false,
   externalLauncherName: 'AB DM',
@@ -1230,7 +1232,10 @@ async function captureBrowserDownloadItem(item = {}, reason = 'browser-download:
   }
   const marked = markedUrls.get(url) || markedUrls.get(item.url);
   const cachedResponse = getCachedResponseHeaders(url, item.url);
-  const requestMeta = requestHeadersCache.get(url) || requestHeadersCache.get(item.url) || {};
+  const finalRequestMeta = requestHeadersCache.get(url);
+  const requestMeta = finalRequestMeta || requestHeadersCache.get(item.url) || {};
+  const fluxdown = config.downloaderType === 'fluxdown';
+  if (fluxdown && String(requestMeta.method || 'GET').toUpperCase() !== 'GET') return false;
   if (isDownloadInterceptionBlockedForSource(
     marked?.sourcePageUrl,
     requestMeta.sourcePageUrl,
@@ -1297,7 +1302,7 @@ async function captureBrowserDownloadItem(item = {}, reason = 'browser-download:
     return false;
   }
 
-  const reqHeaders = requestMeta.headers || {};
+  const reqHeaders = (fluxdown && url !== item.url ? finalRequestMeta?.headers : requestMeta.headers) || {};
   const filename = resolveCapturedFilename(
     lanzouFilename || headerPreferredFilename || urlPreferredFilename || browserFilename || markedPreferredFilename || classification.filename || headerFilename || urlFilename || '',
     {
@@ -1332,12 +1337,7 @@ async function captureBrowserDownloadItem(item = {}, reason = 'browser-download:
     addedAt: Date.now(),
   };
 
-  if (shouldConfirmBeforeSend()) {
-    await enqueuePendingDownload(taskInfo);
-    return true;
-  }
-
-  await sendTask(taskInfo, {}, { openPopupOnFailure: true });
+  await queueOrSendCapturedDownload(taskInfo, { retainOnFailure: true });
   return true;
 }
 
@@ -1374,12 +1374,24 @@ function discardResponseCaptureClaim(...urls) {
     });
 }
 
-async function queueOrSendCapturedDownload(taskInfo, { openPopupOnFailure = true, openPendingSurface = true, shouldReportFailure } = {}) {
+async function queueOrSendCapturedDownload(taskInfo, {
+  openPopupOnFailure = true,
+  openPendingSurface = true,
+  shouldReportFailure,
+  retainOnFailure = true,
+} = {}) {
   if (shouldConfirmBeforeSend()) {
     const key = await enqueuePendingDownload(taskInfo, { openSurface: openPendingSurface });
     return { ok: true, pending: true, key };
   }
-  return sendTask(taskInfo, {}, { openPopupOnFailure, shouldReportFailure });
+  const retainFailedCapture = retainOnFailure && config.downloaderType === 'fluxdown';
+  const result = await sendTask(taskInfo, {}, {
+    openPopupOnFailure: openPopupOnFailure && !retainFailedCapture,
+    shouldReportFailure,
+  });
+  if (result.ok || !retainFailedCapture || shouldReportFailure?.() === false) return result;
+  const key = await enqueuePendingDownload(taskInfo, { openSurface: openPopupOnFailure && openPendingSurface });
+  return { ok: true, pending: true, key };
 }
 
 function createResponseCaptureGate(waitForBrowserCancel = false) {
@@ -1841,6 +1853,10 @@ const downloaderClients = downloaders.createClients({
   getConfig: () => config,
   notify,
   onTaskAccepted: ({ provider, gid, taskInfo, status, trackable }) => {
+    if (provider === 'fluxdown') {
+      clearUiAlert();
+      return;
+    }
     for (const [oldGid, task] of Object.entries(tasks)) {
       if (!task?.gid || task.status === 'paused') continue;
       delete tasks[oldGid];
@@ -1911,6 +1927,7 @@ const {
   testNeatdmConnection,
   testMotrixNextConnection,
   testGopeedConnection,
+  testFluxdownConnection,
 } = downloaderClients;
 
 async function sendTask(
@@ -2288,7 +2305,10 @@ chrome.webRequest.onHeadersReceived.addListener(
       const existingClaim = getResponseCaptureClaim(details.url);
       if (existingClaim) return undefined;
 
-      const reqHeaders = requestMeta.headers || redirectIntent?.headers || {};
+      const fluxdown = config.downloaderType === 'fluxdown';
+      const finalMethod = details.method || requestMeta.method || redirectIntent?.method || 'GET';
+      if (fluxdown && finalMethod.toUpperCase() !== 'GET') return undefined;
+      const reqHeaders = requestMeta.headers || (fluxdown ? {} : redirectIntent?.headers) || {};
       const key = `${Date.now()}_${Math.random().toString(36).slice(2)}`;
       const responseSourceFilename = redirectIntent?.sourceFilename || requestMeta.sourceFilename;
       const responseUrlFilename = filenameFromUrl(details.url);
@@ -2307,7 +2327,7 @@ chrome.webRequest.onHeadersReceived.addListener(
         captureSource: redirectIntent ? 'redirect' : classification.source,
         captureReason: classification.reason,
         headers: reqHeaders,
-        method: redirectIntent?.method || requestMeta.method || 'GET',
+        method: fluxdown ? finalMethod : redirectIntent?.method || requestMeta.method || 'GET',
         origin: reqHeaders.origin || deriveOrigin(details.url, reqHeaders.referer || redirectIntent?.sourceUrl || ''),
         referrer: reqHeaders.referer || redirectIntent?.sourceUrl || '',
         downloadTabId: typeof redirectIntent?.tabId === 'number' ? redirectIntent.tabId : details.tabId,
@@ -2538,7 +2558,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       case 'ADD_URL':
         sendResponse(await sendTask({
           url: msg.url,
-          filename: msg.filename || '',
+          filename: msg.filename || filenameFromLanzouUrl(msg.url) || '',
           headers: msg.headers || {},
           method: msg.method || 'GET',
           body: typeof msg.body === 'string' ? msg.body : undefined,
@@ -2575,13 +2595,16 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         break;
       }
       case 'ADD_MOTRIX_MEDIA_MERGE':
+      case 'ADD_FLUXDOWN_MEDIA_MERGE':
       case 'ADD_RAYBURST_MEDIA_COLLECTION': {
-        const motrix = msg.type === 'ADD_MOTRIX_MEDIA_MERGE';
-        if (config.downloaderType !== (motrix ? 'motrix' : 'motrixnext')) {
-          const error = motrix
-            ? t('motrixMergeOnly', undefined, '请选择 Motrix 后再提交合并任务。')
-            : t('rayburstMergeOnly', undefined, '智能合并仅支持 Rayburst');
-          sendResponse({ ok: false, unsupported: true, error });
+        const mergeProviders = {
+          ADD_MOTRIX_MEDIA_MERGE: ['motrix', 'motrixMergeOnly', '请选择 Motrix 后再提交合并任务。'],
+          ADD_FLUXDOWN_MEDIA_MERGE: ['fluxdown', 'fluxdownMergeOnly', '请选择 FluxDown 后再提交合并任务。'],
+          ADD_RAYBURST_MEDIA_COLLECTION: ['motrixnext', 'rayburstMergeOnly', '智能合并仅支持 Rayburst'],
+        };
+        const [provider, errorKey, fallback] = mergeProviders[msg.type];
+        if (config.downloaderType !== provider) {
+          sendResponse({ ok: false, unsupported: true, error: t(errorKey, undefined, fallback) });
           break;
         }
         const ids = Array.isArray(msg.ids) ? [...new Set(msg.ids.map(String))] : [];
@@ -2597,16 +2620,20 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         }
         const video = tracks.find((track) => track.type === 'video')?.media;
         const filename = msg.filename || video?.filename || '';
-        if (motrix) {
+        if (provider !== 'motrixnext') {
           const audio = tracks.find((track) => track.type === 'audio')?.media;
           if (tracks.length !== 2 || !video || !audio || video.tabId !== audio.tabId
             || video.resourceUrl === audio.resourceUrl) {
             sendResponse({ ok: false, error: t('rayburstMergeSelectionHint', undefined, '请选择一条视频和一条音频') });
             break;
           }
-          const container = msg.format === 'mkv' ? 'mkv' : 'mp4';
           const videoTrack = { ...mediaResourceToDownloadTrack(video), taskOrigin: 'media-sniffing' };
           const audioTrack = { ...mediaResourceToDownloadTrack(audio), taskOrigin: 'media-sniffing' };
+          if (provider === 'fluxdown') {
+            sendResponse(await sendTask({ ...videoTrack, filename, audioTrack }));
+            break;
+          }
+          const container = msg.format === 'mkv' ? 'mkv' : 'mp4';
           const basename = String(filename).trim().replace(/\.(mp4|mkv|webm|mov|m4v|m4s|avi|flv|ts)$/i, '');
           sendResponse(await sendTask({
             ...videoTrack,
@@ -2876,6 +2903,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           sendResponse(result);
           break;
         }
+        if (testConfig.downloaderType === 'fluxdown') {
+          const result = await testFluxdownConnection(testConfig);
+          if (result.ok) clearUiAlert();
+          sendResponse(result);
+          break;
+        }
         if (testConfig.downloaderType === 'gopeed') {
           const result = await testGopeedConnection(testConfig);
           if (result?.ok) clearUiAlert();
@@ -2996,7 +3029,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     url,
     filename: filenameFromLanzouUrl(url) || url.split('?')[0].split('/').pop() || '',
     headers: reqHeaders,
-    method: requestHeadersCache.get(url)?.method || 'GET',
+    method: config.downloaderType === 'fluxdown' ? 'GET' : requestHeadersCache.get(url)?.method || 'GET',
     referrer: reqHeaders.referer || tab?.url || '',
     sourceTabId: tab?.id,
     sourceWindowId: tab?.windowId,

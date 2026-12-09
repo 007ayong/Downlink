@@ -38,13 +38,14 @@ Downlink 是一个用于对接多线程下载器的浏览器扩展，在浏览�
 - [Motrix](https://github.com/agalwood/motrix)
 - [Rayburst](https://github.com/AnInsomniacy/rayburst)
 - [Gopeed](https://github.com/GopeedLab/gopeed)
+- [FluxDown](https://github.com/zerx-lab/FluxDown)
 - [AB DM](https://github.com/amir1376/ab-download-manager)
 - [Neat Download Manager](https://www.neatdownloadmanager.com/index.php/en/)
 
 ## 主要功能
 
 - **下载接管**：在浏览器确认下载响应后接管任务，转交给当前配置的下载器；也支持通过弹窗或右键菜单手动发送
-- **多下载器切换**：内置 Aria2、Motrix、Rayburst、Gopeed、AB DM、NeatDM 适配器，设置中一键切换
+- **多下载器切换**：内置 Aria2、Motrix、Rayburst、Gopeed、FluxDown、AB DM、NeatDM 适配器，设置中一键切换
 - **智能识别**：按扩展名和响应类型识别常见文件下载；可配置低于大小阈值的小文件保留给浏览器下载，减少下载器任务噪音
 - **媒体捕获**：监听页面中的音频、视频请求，在媒体面板中展示、预览并发送到下载器
 - **请求头透传**：透传 Cookie、Referer、鉴权头等关键请求头，改善需要登录态或防盗链校验的下载场景
@@ -237,6 +238,12 @@ tag 版本必须与 `manifest.json` 中的 `version` 一致，例如 tag `v1.3.1
 - 密钥，可留空。留空表示 Rayburst 的 `extensionApiSecret` 未配置，此时 HTTP API 不启用鉴权，连接检测仍会成功。
 
 Downlink 会直接向本机 Rayburst HTTP 接收服务发送 `POST /add`，请求体格式为 `{ "url": "...", "filename": "...", "referer": "...", "cookie": "..." }`。`filename` 会在浏览器捕获或媒体面板识别到文件名时附带，`referer` 和 `cookie` 会在浏览器捕获到相关请求头时附带。Rayburst 模式不使用扩展侧的二次确认、暂停/继续或进度控制。
+
+### FluxDown
+
+在 Downlink 设置中选择 **FluxDown**，填写 API 地址（默认 `http://127.0.0.1:17800`），按 FluxDown 的设置填写访问密钥，再点击“连接测试”。发送时需保持 FluxDown 或其服务端运行，并启用下载接管接口。
+
+自动捕获的普通下载直接发送给 FluxDown。是否确认及下载进度都由 FluxDown 管理。媒体面板里选中一条视频和一条音频，可点「合并下载」把两轨一起交给 FluxDown，输出格式由 FluxDown 决定。
 
 ### Gopeed
 

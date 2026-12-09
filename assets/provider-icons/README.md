@@ -8,6 +8,7 @@
 - `motrix.png`
 - `rayburst.png`
 - `neatdm.png`
+- `fluxdown.png`
 
 说明：
 

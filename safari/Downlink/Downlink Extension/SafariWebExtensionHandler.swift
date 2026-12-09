@@ -11,6 +11,12 @@ import os.log
 private let localDNRBridgeURL = "http://127.0.0.1:17651/downlink-dnr/7f459ea1-29d8-4d22-90c3-9fbfd95071ac"
 
 private final class LoopbackRequestPolicy: NSObject, URLSessionTaskDelegate {
+    private let rejectRedirects: Bool
+
+    init(rejectRedirects: Bool = false) {
+        self.rejectRedirects = rejectRedirects
+    }
+
     static func allows(_ url: URL, method: String) -> Bool {
         guard let host = url.host?.lowercased() else { return false }
         return url.scheme?.lowercased() == "http"
@@ -22,7 +28,7 @@ private final class LoopbackRequestPolicy: NSObject, URLSessionTaskDelegate {
                     willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest,
                     completionHandler: @escaping (URLRequest?) -> Void) {
-        guard let url = request.url, Self.allows(url, method: request.httpMethod ?? "GET") else {
+        guard !rejectRedirects, let url = request.url, Self.allows(url, method: request.httpMethod ?? "GET") else {
             completionHandler(nil)
             return
         }
@@ -35,6 +41,10 @@ class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
     private static let loopbackSession = URLSession(configuration: .default,
                                                     delegate: LoopbackRequestPolicy(),
                                                     delegateQueue: nil)
+
+    private static let directLoopbackSession = URLSession(configuration: .ephemeral,
+                                                          delegate: LoopbackRequestPolicy(rejectRedirects: true),
+                                                          delegateQueue: nil)
 
     private func complete(_ context: NSExtensionContext, reply: [String: Any]) {
         let response = NSExtensionItem()
@@ -117,7 +127,10 @@ class SafariWebExtensionHandler: NSObject, NSExtensionRequestHandling {
             if let body = payload["body"] as? String, !body.isEmpty {
                 localRequest.httpBody = body.data(using: .utf8)
             }
-            Self.loopbackSession.dataTask(with: localRequest) { data, response, error in
+            let session = payload["rejectRedirects"] as? Bool == true
+                ? Self.directLoopbackSession
+                : Self.loopbackSession
+            session.dataTask(with: localRequest) { data, response, error in
                 if let error = error {
                     self.complete(context, reply: ["error": error.localizedDescription])
                     return
