@@ -1,7 +1,7 @@
 {
   "name": "downlink",
   "private": true,
-  "version": "1.3.18",
+  "version": "1.3.19",
   "license": "GPL-3.0-only",
   "scripts": {
     "test": "node --test",
@@ -15,7 +15,7 @@
     "safari:sync": "node scripts/sync-safari-resources.mjs",
     "safari:check": "node scripts/sync-safari-resources.mjs --check",
     "safari:build": "npm run safari:check && xcodebuild -project safari/Downlink/Downlink.xcodeproj -scheme Downlink -configuration Release -destination 'generic/platform=macOS' -derivedDataPath dist/safari/DerivedData -allowProvisioningUpdates LM_FILTER_WARNINGS=YES build",
-    "safari:pkg": "npm run safari:build && node scripts/package-safari-pkg.mjs",
+    "safari:pkg": "npm run safari:check && node scripts/package-safari-pkg.mjs",
     "build:motrix": "node scripts/build-motrix.mjs"
   },
   "devDependencies": {
