@@ -1159,13 +1159,7 @@ test('repository Safari rule feed preserves bundled defaults and shares the app 
   assert.equal(typeof feed.version, 'string');
   assert.ok(feed.version.length);
   assert.ok(feed.rules.length <= 32);
-  const lanzouRule = '=developer4.lanrar.com/file/';
-  assert.deepEqual(feed.rules, [...defaults.DEFAULT_SAFARI_DOWNLOAD_ALLOWLIST.split(', '), lanzouRule]);
-  const [lanzouPattern] = defaults.buildSafariDownloadAllowlistPatterns(lanzouRule);
-  const matches = (url) => new RegExp(lanzouPattern).test(url);
-  assert.ok(matches('https://developer4.lanrar.com/file/?fixture&toolsdown'));
-  assert.equal(matches('https://developer4.lanrar.com/file/other'), false);
-  assert.equal(matches('https://developer3.lanrar.com/file/'), false);
+  assert.deepEqual(feed.rules, defaults.DEFAULT_SAFARI_DOWNLOAD_ALLOWLIST.split(', '));
   assert.equal(defaults.buildSafariDownloadAllowlistPatterns(feed.rules.join(', ')).length, feed.rules.length);
   assert.ok(source.includes('https://raw.githubusercontent.com/007ayong/Downlink/master/safari-rules.json'));
   assert.match(source, /store\.string\(forKey: "ruleFeedURL"\) \?\? Self\.defaultRuleFeed/);

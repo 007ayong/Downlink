@@ -1,10 +1,9 @@
 {
   "schemaVersion": 1,
-  "version": "1",
+  "version": "2",
   "rules": [
     "download.winapps.cc/download/",
     "github.com/*/*/releases/download/*/*",
-    "github.com/*/*/releases/latest/download/*",
-    "=developer4.lanrar.com/file/"
+    "github.com/*/*/releases/latest/download/*"
   ]
 }
