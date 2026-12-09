@@ -156,6 +156,7 @@ function loadSafariBadgeUpdater(badgeError, synchronouslyThrowingOperation = '')
   };
   const context = {
     config: { autoCapture: true },
+    youTubePageTabs: new Set(),
     chrome: {
       action: {
         setBadgeBackgroundColor: (payload) => rejectBadgeUpdate('setBadgeBackgroundColor', payload),

@@ -1070,34 +1070,75 @@
       return payload;
     }
 
-    async function gopeedRequest(path, overrideConfig, options = {}) {
+    async function gopeedRequest(path, overrideConfig, options = {}, timeoutMs) {
       const config = overrideConfig || getConfig();
       const headers = { ...(options.headers || {}) };
       if (config.gopeedToken) headers['X-Api-Token'] = config.gopeedToken;
       const res = await fetchWithTimeout(buildGopeedEndpoint(config, path), {
         ...options,
         headers,
+      }, timeoutMs, async (response) => {
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        return response.json();
       });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json();
-      if (data?.code !== 0) throw new Error(data?.msg || `Gopeed error ${data?.code ?? ''}`.trim());
-      return data.data;
+      if (res?.code !== 0) throw new Error(res?.msg || `Gopeed error ${res?.code ?? ''}`.trim());
+      return res.data;
     }
 
     async function sendToGopeed(taskInfo, extraOpts = {}) {
       const unsupportedReason = getGopeedStreamUnsupportedReason(taskInfo);
       if (unsupportedReason) return { ok: false, unsupported: true, error: unsupportedReason };
+      const config = getConfig();
+      const youtubePage = shared.getYouTubePage?.(taskInfo.url);
+      const postJson = (path, payload, timeoutMs) => gopeedRequest(path, config, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      }, timeoutMs);
       try {
-        const data = await gopeedRequest('/api/v1/tasks', undefined, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(buildGopeedRequest(taskInfo, extraOpts)),
-        });
-        const gid = (typeof data === 'string' && data) || data?.id || `gopeed_${Date.now()}_${Math.random().toString(36).slice(2)}`;
+        let endpoint = '/api/v1/tasks';
+        let payload;
+        if (youtubePage) {
+          const extensions = await gopeedRequest('/api/v1/extensions', config, { method: 'GET' });
+          if (!extensions?.some((extension) => extension.identity === 'monkeyWie@youtube' && !extension.disabled)) {
+            throw new Error(t('gopeedYouTubeExtensionRequired', undefined, '请在 Gopeed 中安装并启用 YouTube 扩展。'));
+          }
+          const resolved = await postJson('/api/v1/resolve', { req: { url: youtubePage.url } }, 25000);
+          const files = resolved?.res?.files;
+          // Generic HTTP resolution returns a cached ID and can resolve the
+          // YouTube HTML page. The extension returns per-file requests instead.
+          if (resolved?.id || !Array.isArray(files) || !files.length || files.some((file) => !file?.req?.url)) {
+            throw new Error(t('gopeedYouTubeNoFiles', undefined, 'Gopeed 未解析到可下载的 YouTube 视频。'));
+          }
+          // Keep each request intact so Gopeed can run the extension's onStart handler.
+          const requests = files.map((file) => ({
+            req: file.req,
+            opts: { name: file.name },
+          }));
+          if (requests.length === 1) {
+            payload = requests[0];
+          } else {
+            endpoint = '/api/v1/tasks/batch';
+            payload = { reqs: requests };
+          }
+        } else {
+          payload = buildGopeedRequest(taskInfo, extraOpts);
+        }
+        const data = await postJson(endpoint, payload);
         clearConnectionFailureNotificationCooldown('gopeed');
-        notify(t('sentToLabel', [getDownloaderLabel('gopeed')], `已发送到 ${getDownloaderLabel('gopeed')}`), taskInfo.filename || taskInfo.url.slice(0, 80));
+        if (!taskInfo.youTubePage) {
+          notify(t('sentToLabel', [getDownloaderLabel('gopeed')], `已发送到 ${getDownloaderLabel('gopeed')}`), taskInfo.filename || taskInfo.url.slice(0, 80));
+        }
+        if (youtubePage) return { ok: true, handedOff: true };
+        const gid = (typeof data === 'string' && data) || data?.id || `gopeed_${Date.now()}_${Math.random().toString(36).slice(2)}`;
         return { ok: true, gid };
       } catch (err) {
+        if (youtubePage) {
+          const error = err?.name === 'AbortError'
+            ? t('gopeedYouTubeTimeout', undefined, 'Gopeed 响应超时，请先在 Gopeed 中检查任务。')
+            : err?.message || buildConnectionFailureText('Gopeed');
+          return { ok: false, actionable: true, error };
+        }
         const message = notifyConnectionFailure('gopeed');
         return { ok: false, error: message };
       }
@@ -1370,7 +1411,7 @@
       else if (provider === 'neatdm') result = await sendToNeatdm(normalizedTask);
       else result = await sendToAria2(normalizedTask, extraOpts);
 
-      if (result?.ok && !result.pending) {
+      if (result?.ok && !result.pending && !result.handedOff) {
         await onTaskAccepted?.({
           provider,
           gid: result.gid || '',

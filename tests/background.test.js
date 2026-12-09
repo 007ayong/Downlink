@@ -5259,6 +5259,78 @@ test('Gopeed media send falls back to page URL as referer', async () => {
   assert.equal(requestBody.req.extra.header.referer, 'https://example.com/watch/123');
 });
 
+test('Gopeed sends a YouTube page through extension resolution before creating the task', async () => {
+  const requests = [];
+  let extensionEnabled = true;
+  let resolveAsWebPage = false;
+  const files = ['first', 'second'].map((id) => ({
+    name: id + '.mp4',
+    req: {
+      url: 'https://www.youtube.com/watch?v=' + id,
+      rawUrl: 'https://www.youtube.com/watch?v=' + id,
+      labels: { 'monkeyWie@youtube': '1', input: id, type: 'merged' },
+    },
+  }));
+  const background = loadBackgroundRuntime({
+    downloaderType: 'gopeed',
+    gopeedToken: 'test-token',
+    mediaSniffingBlacklist: '*',
+  }, {
+    fetch: async (url, options) => {
+      const path = new URL(url).pathname;
+      requests.push({ path, token: options.headers['X-Api-Token'], body: options.body && JSON.parse(options.body) });
+      const responses = {
+        '/api/v1/extensions': [{ identity: 'monkeyWie@youtube', disabled: !extensionEnabled }],
+        '/api/v1/resolve': resolveAsWebPage
+          ? { id: 'http-resolve', res: { files: [{ name: 'watch.html' }] } }
+          : { id: '', res: { files: JSON.parse(options.body || '{}').req?.url?.includes('/playlist') ? files : files.slice(0, 1) } },
+        '/api/v1/tasks': 'gopeed-youtube-single',
+        '/api/v1/tasks/batch': { taskIds: ['gopeed-youtube-1', 'gopeed-youtube-2'] },
+      };
+      return { ok: true, json: async () => ({ code: 0, data: responses[path] }) };
+    },
+  });
+  const message = {
+    type: 'ADD_URL',
+    youTubePage: true,
+    url: 'https://www.youtube.com/playlist?list=PLtest#fragment',
+    headers: { Cookie: 'private=1' },
+  };
+  const result = await invokeBackgroundMessage(background, message);
+  assert.equal(result.ok, true);
+  assert.equal(result.gid, undefined);
+  assert.deepEqual(requests, [
+    { path: '/api/v1/extensions', token: 'test-token', body: undefined },
+    { path: '/api/v1/resolve', token: 'test-token', body: { req: { url: 'https://www.youtube.com/playlist?list=PLtest' } } },
+    { path: '/api/v1/tasks/batch', token: 'test-token', body: { reqs: files.map(({ req, name }) => ({ req, opts: { name } })) } },
+  ]);
+  const state = await invokeBackgroundMessage(background, { type: 'GET_STATE' });
+  assert.deepEqual(Object.keys(state.tasks), []);
+
+  requests.length = 0;
+  const singleResult = await invokeBackgroundMessage(background, { ...message, url: files[0].req.url });
+  assert.equal(singleResult.ok, true);
+  assert.equal(singleResult.gid, undefined);
+  assert.deepEqual(requests.at(-1), {
+    path: '/api/v1/tasks',
+    token: 'test-token',
+    body: { req: files[0].req, opts: { name: files[0].name } },
+  });
+
+  requests.length = 0;
+  resolveAsWebPage = true;
+  const webPageResult = await invokeBackgroundMessage(background, message);
+  assert.equal(webPageResult.ok, false);
+  assert.deepEqual(requests.map(({ path }) => path), ['/api/v1/extensions', '/api/v1/resolve']);
+
+  requests.length = 0;
+  extensionEnabled = false;
+  const disabledResult = await invokeBackgroundMessage(background, message);
+  assert.equal(disabledResult.ok, false);
+  assert.equal(disabledResult.actionable, true);
+  assert.deepEqual(requests.map(({ path }) => path), ['/api/v1/extensions']);
+});
+
 test('Gopeed manual URL send forwards method body and labels', async () => {
   let requestBody = null;
   const background = loadBackgroundRuntime(
@@ -6900,10 +6972,10 @@ test('removing a domain from media sniffing blacklist restores sniffing for that
   const background = loadBackgroundRuntime({
     autoCapture: true,
     mediaSniffingEnabled: true,
-    mediaSniffingBlacklist: 'youtube.com',
-    __activeTabs: [{ id: 12, windowId: 3, active: true, url: 'https://www.youtube.com/watch?v=1' }],
+    mediaSniffingBlacklist: 'example.com',
+    __activeTabs: [{ id: 12, windowId: 3, active: true, url: 'https://example.com/watch' }],
     __tabsById: {
-      12: { id: 12, windowId: 3, url: 'https://www.youtube.com/watch?v=1' },
+      12: { id: 12, windowId: 3, url: 'https://example.com/watch' },
     },
   });
 
@@ -6930,6 +7002,46 @@ test('removing a domain from media sniffing blacklist restores sniffing for that
   assert.equal(state.config.mediaSniffingBlacklist, '');
   assert.deepEqual(JSON.parse(JSON.stringify(state.mediaBlacklistBlockedTabs)), []);
   assert.equal(state.media[12].length, 1);
+});
+
+test('toolbar counts a Gopeed YouTube page independently of media sniffing', async () => {
+  const tab = { id: 12, active: true, url: 'https://www.youtube.com/watch?v=video' };
+  const background = loadBackgroundRuntime({
+    downloaderType: 'gopeed',
+    autoCapture: true,
+    mediaSniffingBlacklist: '*',
+    __activeTabs: [tab],
+    __tabsById: { [tab.id]: tab },
+  });
+  const badgeText = () => background.chrome._actionCalls.setBadgeText.at(-1)?.text;
+  await invokeBackgroundMessage(background, { type: 'GET_STATE', tabId: tab.id });
+  assert.equal(badgeText(), '1');
+
+  await invokeBackgroundMessage(background, { type: 'SAVE_CONFIG', config: { downloaderType: 'abdownload' } });
+  assert.equal(badgeText(), '');
+  await invokeBackgroundMessage(background, { type: 'SAVE_CONFIG', config: { downloaderType: 'gopeed' } });
+  assert.equal(badgeText(), '1');
+
+  await background.chrome._listeners.tabsOnUpdated(tab.id, { url: 'https://www.youtube.com/' });
+  assert.equal(badgeText(), '');
+});
+
+test('YouTube page links stay out of media sniffing even without a blacklist entry', async () => {
+  const background = loadBackgroundRuntime({
+    autoCapture: true,
+    mediaSniffingEnabled: true,
+    mediaSniffingBlacklist: '',
+    __tabsById: { 12: { id: 12, url: 'https://www.youtube.com/watch?v=video' } },
+  });
+  await invokeResponseHeaders(background, {
+    tabId: 12,
+    frameId: 0,
+    url: 'https://cdn.example.net/video.mp4',
+    statusCode: 200,
+    responseHeaders: [{ name: 'content-type', value: 'video/mp4' }],
+  });
+  const state = await invokeBackgroundMessage(background, { type: 'GET_STATE' });
+  assert.equal(state.media[12], undefined);
 });
 
 test('media sniffing blacklist preserves commas while editing', async () => {

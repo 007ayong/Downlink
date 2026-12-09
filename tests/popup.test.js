@@ -311,6 +311,8 @@ function loadPopupRuntime(options = {}) {
 
   const configDefaultsScript = fs.readFileSync(path.join(__dirname, '..', 'lib', 'config-defaults.js'), 'utf8');
   vm.runInNewContext(configDefaultsScript, context, { filename: 'lib/config-defaults.js' });
+  const backgroundSharedScript = fs.readFileSync(path.join(__dirname, '..', 'lib', 'background-shared.js'), 'utf8');
+  vm.runInNewContext(backgroundSharedScript, context, { filename: 'lib/background-shared.js' });
   const popupUiScript = fs.readFileSync(path.join(__dirname, '..', 'lib', 'popup-ui.js'), 'utf8');
   vm.runInNewContext(popupUiScript, context, { filename: 'lib/popup-ui.js' });
   const downloaderPickerScript = fs.readFileSync(path.join(__dirname, '..', 'lib', 'downloader-picker.js'), 'utf8');
@@ -475,6 +477,45 @@ test('blacklisted current website greys media tab and disables media controls', 
   assert.equal(addSiteToMediaBlacklistBtn.textContent, '从黑名单中删除');
   assert.equal(mediaSummary.textContent, '当前网站已在媒体嗅探黑名单中');
   assert.equal(mediaEmptyImage.src, 'assets/empty-media-sniffing-disabled.png');
+});
+
+test('YouTube shows page information and sends the page URL from the media panel', async () => {
+  const url = 'https://www.youtube.com/shorts/short-id';
+  const popup = loadPopupRuntime({
+    tabUrl: url,
+    tabTitle: 'Short title - YouTube',
+    state: {
+      config: { downloaderType: 'gopeed', mediaSniffingBlacklist: '*' },
+      mediaBlacklistBlockedTabs: [1],
+    },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+
+  const element = (id) => popup.document.getElementById(id);
+  assert.equal(element('youtubePageMedia').hidden, false);
+  assert.equal(element('youtubePageTitle').textContent, 'Short title');
+  assert.equal(element('youtubePageType').textContent, 'YouTube Shorts');
+  assert.equal(element('youtubePageUrl').textContent, url);
+  assert.equal(element('mediaTab').classList.contains('disabled'), false);
+  assert.equal(element('toggleSniffingBtn').disabled, true);
+  const button = element('sendYouTubePageBtn');
+  assert.equal(button.disabled, false);
+  assert.equal(element('mediaBadge').textContent, '1');
+  assert.equal(element('mediaBadge').style.display, 'inline-block');
+  button.click();
+  const message = popup.chrome._sentMessages.find(({ type }) => type === 'ADD_URL');
+  assert.equal(message?.url, url);
+  assert.equal(message?.youTubePage, true);
+  assert.equal(popup.chrome._tabMessages.length, 0);
+
+  popup.renderState({
+    config: { downloaderType: 'abdownload', mediaSniffingBlacklist: '*' },
+    mediaBlacklistBlockedTabs: [1],
+  });
+  assert.equal(element('youtubePageMedia').hidden, true);
+  assert.equal(element('mediaBadge').textContent, '0');
+  assert.equal(element('mediaBadge').style.display, 'none');
 });
 
 test('media tab can add the current site to the sniffing blacklist', async () => {

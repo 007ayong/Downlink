@@ -1863,6 +1863,56 @@ function getSniffingOffLabel() {
     : popupAppT('mediaSniffingOff', undefined, '媒体嗅探已关闭，点击恢复按钮即可开启');
 }
 
+function renderYouTubePage(page) {
+  const card = document.getElementById('youtubePageMedia');
+  if (!card) return;
+  card.hidden = !page || currentConfig.downloaderType !== 'gopeed';
+  if (card.hidden) return;
+  const title = document.getElementById('youtubePageTitle');
+  title.textContent = (currentTabTitle || '').replace(/\s+-\s+YouTube$/, '') || page.url;
+  title.title = title.textContent;
+  const typeLabels = {
+    video: popupAppT('youTubeVideo', undefined, 'YouTube 视频'),
+    shorts: 'YouTube Shorts',
+    playlist: popupAppT('youTubePlaylist', undefined, 'YouTube 播放列表'),
+  };
+  document.getElementById('youtubePageType').textContent = typeLabels[page.type];
+  document.getElementById('youtubePageUrl').textContent = page.url;
+  const button = document.getElementById('sendYouTubePageBtn');
+  button.disabled = button.dataset.sending === 'true';
+}
+
+document.getElementById('copyYouTubePageBtn')?.addEventListener('click', async () => {
+  const page = globalThis.BackgroundShared?.getYouTubePage(currentTabUrl);
+  if (!page) return;
+  const copied = await copyText(page.url);
+  showToast(copied ? popupAppT('copySuccess', undefined, '已复制媒体链接') : popupAppT('copyFailed', undefined, '复制失败'));
+});
+
+document.getElementById('sendYouTubePageBtn')?.addEventListener('click', (event) => {
+  const page = globalThis.BackgroundShared?.getYouTubePage(currentTabUrl);
+  if (!page || currentConfig.downloaderType !== 'gopeed') return;
+  const button = event.currentTarget;
+  if (button.dataset.sending === 'true') return;
+  button.dataset.sending = 'true';
+  button.disabled = true;
+  button.textContent = popupAppT('sending', undefined, '发送中…');
+  chrome.runtime.sendMessage({ type: 'ADD_URL', url: page.url, youTubePage: true }, (res) => {
+    const error = chrome.runtime.lastError?.message || res?.error;
+    delete button.dataset.sending;
+    button.textContent = popupAppT('sendYouTubeToGopeed', undefined, '发送到 Gopeed');
+    renderYouTubePage(globalThis.BackgroundShared?.getYouTubePage(currentTabUrl));
+    if (res?.ok) {
+      currentState.uiAlert = null;
+      renderInlineAlert('mediaAlert');
+      showToast(popupAppT('sent', undefined, '已发送'));
+    } else {
+      currentState.uiAlert = { type: 'downloader-error', downloaderLabel: 'Gopeed', message: error || '' };
+      renderInlineAlert('mediaAlert', getUiAlertMessage(), { shake: true });
+    }
+  });
+});
+
 function renderMedia(mediaByTab, pausedTabs = [], mediaBlacklistBlockedTabs = []) {
   const listEl = document.getElementById('mediaList');
   const emptyEl = document.getElementById('mediaEmpty');
@@ -1874,9 +1924,12 @@ function renderMedia(mediaByTab, pausedTabs = [], mediaBlacklistBlockedTabs = []
   const clearMediaBtn = document.getElementById('clearMediaBtn');
   const addSiteToMediaBlacklistBtn = document.getElementById('addSiteToMediaBlacklistBtn');
   renderInlineAlert('mediaAlert');
-  const media = currentTabId == null ? [] : (mediaByTab?.[currentTabId] || []);
+  const youtubePage = globalThis.BackgroundShared?.getYouTubePage(currentTabUrl);
+  renderYouTubePage(youtubePage);
+  const showYouTubePage = Boolean(youtubePage && currentConfig.downloaderType === 'gopeed');
+  const media = youtubePage || currentTabId == null ? [] : (mediaByTab?.[currentTabId] || []);
   const mediaKey = `${currentConfig.downloaderType}:${buildMediaRenderKey(media)}:${JSON.stringify(media.map((item) => item.pageTitle))}`;
-  const mediaCount = media.length;
+  const mediaCount = media.length + Number(showYouTubePage);
   const isBlacklistBlocked = currentTabId != null && mediaBlacklistBlockedTabs.includes(currentTabId);
   const blacklistBlockedLabel = popupAppT('mediaSniffingBlocked', undefined, '当前网站已在媒体嗅探黑名单中');
   const isPaused = currentTabId != null && pausedTabs.includes(currentTabId);
@@ -1884,13 +1937,15 @@ function renderMedia(mediaByTab, pausedTabs = [], mediaBlacklistBlockedTabs = []
   const sniffingOffLabel = getSniffingOffLabel();
   const isEffectivelyPaused = isSniffingOff || isPaused || isBlacklistBlocked;
 
-  emptyEl.style.display = media.length ? 'none' : 'flex';
+  emptyEl.style.display = mediaCount ? 'none' : 'flex';
   if (emptyImageEl) {
     emptyImageEl.src = isBlacklistBlocked || isSniffingOff
       ? 'assets/empty-media-sniffing-disabled.png'
       : 'assets/empty-media.png';
   }
-  if (isBlacklistBlocked) {
+  if (showYouTubePage) {
+    summaryEl.textContent = popupAppT('youTubePageLink', undefined, '页面链接 · 由 Gopeed 解析');
+  } else if (isBlacklistBlocked) {
     summaryEl.textContent = blacklistBlockedLabel;
   } else if (isSniffingOff) {
     summaryEl.textContent = sniffingOffLabel;
@@ -1901,12 +1956,8 @@ function renderMedia(mediaByTab, pausedTabs = [], mediaBlacklistBlockedTabs = []
       ? popupAppT('currentTabMediaFound', [media.length], `当前标签页已发现 ${media.length} 个直链媒体资源`)
       : popupAppT('waitingMediaRequests', undefined, '等待页面发起音视频请求…');
   }
-  if (mediaCount > 0) {
-    mediaBadge.textContent = String(mediaCount);
-    mediaBadge.style.display = 'inline-block';
-  } else {
-    mediaBadge.style.display = 'none';
-  }
+  mediaBadge.textContent = String(mediaCount);
+  mediaBadge.style.display = mediaCount ? 'inline-block' : 'none';
 
   if (toggleSniffingBtn) {
     const pauseLabel = isEffectivelyPaused
@@ -1915,7 +1966,7 @@ function renderMedia(mediaByTab, pausedTabs = [], mediaBlacklistBlockedTabs = []
     toggleSniffingBtn.replaceChildren(getSniffingToggleIcon(isEffectivelyPaused));
     const label = isBlacklistBlocked ? blacklistBlockedLabel : (!currentConfig.autoCapture ? sniffingOffLabel : pauseLabel);
     toggleSniffingBtn.title = label;
-    toggleSniffingBtn.disabled = isBlacklistBlocked || !currentConfig.autoCapture || currentTabId == null;
+    toggleSniffingBtn.disabled = Boolean(youtubePage) || isBlacklistBlocked || !currentConfig.autoCapture || currentTabId == null;
     if (typeof toggleSniffingBtn.setAttribute === 'function') {
       toggleSniffingBtn.setAttribute('aria-label', label);
     } else {
@@ -1924,16 +1975,16 @@ function renderMedia(mediaByTab, pausedTabs = [], mediaBlacklistBlockedTabs = []
     toggleSniffingBtn.classList.toggle('btn-primary', isEffectivelyPaused);
     toggleSniffingBtn.classList.toggle('btn-ghost', !isEffectivelyPaused);
   }
-  if (clearMediaBtn) clearMediaBtn.disabled = isBlacklistBlocked;
+  if (clearMediaBtn) clearMediaBtn.disabled = Boolean(youtubePage) || isBlacklistBlocked;
   if (addSiteToMediaBlacklistBtn) {
-    addSiteToMediaBlacklistBtn.disabled = currentTabId == null;
+    addSiteToMediaBlacklistBtn.disabled = Boolean(youtubePage) || currentTabId == null;
     addSiteToMediaBlacklistBtn.textContent = isBlacklistBlocked
       ? popupAppT('removeSiteFromMediaBlacklist', undefined, '从黑名单中删除')
       : popupAppT('addSiteToMediaBlacklist', undefined, '将本站加入黑名单');
   }
   if (mediaTab) {
-    mediaTab.classList.toggle('disabled', isBlacklistBlocked);
-    mediaTab.title = isBlacklistBlocked ? blacklistBlockedLabel : '';
+    mediaTab.classList.toggle('disabled', isBlacklistBlocked && !showYouTubePage);
+    mediaTab.title = isBlacklistBlocked && !showYouTubePage ? blacklistBlockedLabel : '';
   }
 
   const pendingCount = Object.values(currentState.pending || {}).length;
@@ -2597,9 +2648,14 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   const urlChanged = nextUrl !== currentTabUrl;
   const titleChanged = typeof changeInfo.title === 'string';
   if (!urlChanged && !titleChanged) return;
+  const wasYouTubePage = globalThis.BackgroundShared?.getYouTubePage(currentTabUrl);
   currentTabUrl = nextUrl;
   currentTabTitle = changeInfo.title ?? tab?.title ?? '';
-  updateRayburstMergeControls(currentState.media?.[tabId] || []);
+  if (wasYouTubePage || globalThis.BackgroundShared?.getYouTubePage(currentTabUrl)) {
+    renderMedia(currentState.media, currentState.pausedTabs, currentState.mediaBlacklistBlockedTabs);
+  } else {
+    updateRayburstMergeControls(currentState.media?.[tabId] || []);
+  }
 });
 
 chrome.runtime.onMessage.addListener((msg) => {

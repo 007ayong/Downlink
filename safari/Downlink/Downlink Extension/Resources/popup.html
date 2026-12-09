@@ -2074,6 +2074,24 @@ body:has(#panel-settings.active) .host-service-notice { display: none; }
     <div class="empty-title" data-i18n="mediaEmptyTitle">暂无直链媒体</div>
     <div class="empty-sub" data-i18n="mediaEmptySub">打开页面中的音频或视频后会显示在这里</div>
   </div>
+  <div id="youtubePageMedia" hidden>
+    <div class="media-card media-card-video">
+      <div class="media-top">
+        <div class="media-icon"><img src="assets/file-icons/media-list-video.png" alt=""/></div>
+        <div class="media-info">
+          <div class="media-title-row">
+            <div class="media-name" id="youtubePageTitle"></div>
+            <span class="media-chip media-kind kind-video" id="youtubePageType"></span>
+          </div>
+          <div class="media-url" id="youtubePageUrl"></div>
+        </div>
+      </div>
+      <div class="media-actions">
+        <button class="task-btn" id="copyYouTubePageBtn" type="button" data-i18n="copyLink">复制链接</button>
+        <button class="task-btn media-send-btn" id="sendYouTubePageBtn" type="button" data-i18n="sendYouTubeToGopeed">发送到 Gopeed</button>
+      </div>
+    </div>
+  </div>
   <div class="media-list" id="mediaList"></div>
   <div class="rayburst-selection-bar" id="rayburstMergeBar" hidden>
     <div class="rayburst-selection-copy">
@@ -2330,7 +2348,7 @@ body:has(#panel-settings.active) .host-service-notice { display: none; }
       <label class="toggle"><input type="checkbox" id="cfgMediaSniffingEnabled"><span class="toggle-track"></span></label>
     </div>
     <div class="settings-row col">
-      <label><span id="cfgMediaSniffingBlacklistLabel" data-i18n="settingsMediaSniffingBlacklist">媒体嗅探黑名单</span> <span class="settings-sub" data-i18n="settingsMediaSniffingBlacklistSub">匹配域名及其子域，加入 * 可关闭所有网站的媒体嗅探</span></label>
+      <label><span id="cfgMediaSniffingBlacklistLabel" data-i18n="settingsMediaSniffingBlacklist">媒体嗅探黑名单</span> <span class="settings-sub" data-i18n="settingsMediaSniffingBlacklistSub">只限制 Downlink 的媒体嗅探，匹配域名及其子域。加入 * 可关闭所有网站的嗅探。</span></label>
       <div class="settings-input-action">
         <input id="cfgMediaSniffingBlacklist" type="hidden"/>
         <button class="settings-input capture-types-trigger" id="cfgMediaSniffingBlacklistTrigger" type="button" aria-expanded="false" aria-controls="cfgMediaSniffingBlacklistPanel" aria-labelledby="cfgMediaSniffingBlacklistLabel cfgMediaSniffingBlacklistCount">
@@ -2416,6 +2434,7 @@ body:has(#panel-settings.active) .host-service-notice { display: none; }
   <script src="lib/archive-volumes.js"></script>
   <script src="lib/aria2-rpc.js"></script>
   <script src="lib/i18n.js"></script>
+  <script src="lib/background-shared.js"></script>
   <script src="lib/popup-ui.js"></script>
   <script src="lib/popup-settings.js"></script>
   <script src="lib/downloader-picker.js"></script>

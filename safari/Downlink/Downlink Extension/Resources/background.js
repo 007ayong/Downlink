@@ -168,6 +168,7 @@ let taskFallbackWindowOpenPromise = null;
 let taskFallbackWindowId = null;
 let autoCaptureTogglePromise = Promise.resolve();
 const mediaBlacklistBlockedTabs = new Set();
+const youTubePageTabs = new Set();
 
 const markedUrls = new Map();
 const downloadClickIntents = new Map();
@@ -1336,7 +1337,8 @@ async function saveConfigAndSync(nextConfig) {
   if (
     autoCaptureChanged ||
     previousMediaSniffingEnabled !== isMediaSniffingEnabled(config) ||
-    previousMediaSniffingBlacklist !== config.mediaSniffingBlacklist
+    previousMediaSniffingBlacklist !== config.mediaSniffingBlacklist ||
+    previousConfig.downloaderType !== config.downloaderType
   ) {
     await syncMediaSniffingStateForActiveTabs();
     broadcastUpdate();
@@ -2690,7 +2692,7 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
   if (autoCaptureChanged || changes.captureExtensions || changes.captureExtensionOverrides || changes.safariDownloadAllowlist || changes.safariDownloadRuleOverrides) {
     installSafariDownloadRedirectRules().catch(() => {});
   }
-  if (autoCaptureChanged || mediaSniffingEnabledChanged || changes.mediaSniffingBlacklist || changes.mediaSniffingBlacklistOverrides || changes.mediaSniffing) {
+  if (autoCaptureChanged || mediaSniffingEnabledChanged || changes.downloaderType || changes.mediaSniffingBlacklist || changes.mediaSniffingBlacklistOverrides || changes.mediaSniffing) {
     syncMediaSniffingStateForActiveTabs().then(() => {
       broadcastUpdate();
     }).catch(() => {});
@@ -2941,10 +2943,13 @@ function observeTabScopedActionCall(result, operation, tabId) {
 
 function updateActionBadgeForTab(tabId, count, isPaused = false) {
   if (typeof tabId !== 'number' || tabId < 0) return;
-  const isCaptureDisabled = !config.autoCapture;
+  const isYouTubePage = youTubePageTabs.has(tabId);
+  const showYouTubePage = isYouTubePage && config.downloaderType === 'gopeed';
+  const isCaptureDisabled = !config.autoCapture && !showYouTubePage;
+  const badgeCount = isYouTubePage ? Number(showYouTubePage) : count;
   try {
     observeTabScopedActionCall(
-      chrome.action.setBadgeBackgroundColor({ color: isCaptureDisabled || isPaused ? '#6b7280' : '#e05c2a', tabId }),
+      chrome.action.setBadgeBackgroundColor({ color: isCaptureDisabled || (isPaused && !showYouTubePage) ? '#6b7280' : '#e05c2a', tabId }),
       'setBadgeBackgroundColor',
       tabId
     );
@@ -2954,7 +2959,7 @@ function updateActionBadgeForTab(tabId, count, isPaused = false) {
   } catch {}
   try {
     observeTabScopedActionCall(
-      chrome.action.setBadgeText({ text: isCaptureDisabled ? 'OFF' : (count > 0 ? String(Math.min(count, 99)) : ''), tabId }),
+      chrome.action.setBadgeText({ text: isCaptureDisabled ? 'OFF' : (badgeCount > 0 ? String(Math.min(badgeCount, 99)) : ''), tabId }),
       'setBadgeText',
       tabId
     );
@@ -2983,6 +2988,8 @@ function getActiveTabs() {
 async function syncMediaSniffingStateForTab(tabId, tabUrl = '') {
   if (typeof tabId !== 'number' || tabId < 0) return;
   const snapshot = tabUrl ? { url: tabUrl } : await getTabSnapshot(tabId);
+  if (shared.getYouTubePage(snapshot.url)) youTubePageTabs.add(tabId);
+  else youTubePageTabs.delete(tabId);
   if (isMediaSniffingBlockedForUrl(snapshot.url, config)) {
     mediaBlacklistBlockedTabs.add(tabId);
     mediaManager.clearMediaResources(tabId);
@@ -3148,6 +3155,7 @@ function runMediaSniffing(details) {
         return;
       }
       mediaBlacklistBlockedTabs.delete(details.tabId);
+      if (shared.getYouTubePage(tabSnapshot.url || details.initiator)) return;
       await mediaManager.handleMediaResponse(details, tabSnapshot);
     } catch (error) {
       console.warn('[Downlink][media] sniffing failed', error?.message || String(error));
@@ -3676,8 +3684,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         sendResponse({ ok: true });
         break;
       case 'ADD_URL':
+        if (msg.youTubePage && config.downloaderType !== 'gopeed') {
+          sendResponse({ ok: false, actionable: true, error: t('youTubeSelectGopeed', undefined, '请在设置中选择 Gopeed。') });
+          break;
+        }
         sendResponse(await sendTask({
           url: msg.url,
+          youTubePage: msg.youTubePage === true,
           filename: msg.filename || filenameFromLanzouUrl(msg.url) || '',
           headers: msg.headers || {},
           method: msg.method || 'GET',
@@ -4155,6 +4168,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
 });
 
 chrome.tabs.onRemoved.addListener((tabId) => {
+  youTubePageTabs.delete(tabId);
   mediaBlacklistBlockedTabs.delete(tabId);
   safariCommittedTabPages.delete(tabId);
   safariCreatedNavigationSources.delete(tabId);
@@ -4173,11 +4187,16 @@ chrome.tabs.onActivated.addListener(({ tabId }) => {
 });
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
-  if (changeInfo.status !== 'loading') return;
+  if (changeInfo.status !== 'loading') {
+    if (changeInfo.url) {
+      return syncMediaSniffingStateForTab(tabId, changeInfo.url).then(() => broadcastUpdate()).catch(() => {});
+    }
+    return;
+  }
   // Main-frame navigation cleanup is handled by webNavigation.onCommitted.
   // Clearing here races with Safari's early media responses and makes the
   // toolbar badge flash before being reset to an empty value.
-  syncMediaSniffingStateForTab(tabId).then(() => broadcastUpdate()).catch(() => {});
+  return syncMediaSniffingStateForTab(tabId, changeInfo.url).then(() => broadcastUpdate()).catch(() => {});
 });
 
 chrome.runtime.onStartup.addListener(async () => {
