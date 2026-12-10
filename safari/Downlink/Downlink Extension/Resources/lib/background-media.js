@@ -691,7 +691,11 @@
           media[key] = value;
           continue;
         }
-        if (parent && (key === 'width' || key === 'height' || key === 'variantUrls' || key === 'kind')) continue;
+        if (parent && (key === 'width' || key === 'height')) {
+          media[key] = value;
+          continue;
+        }
+        if (parent && (key === 'variantUrls' || key === 'kind')) continue;
         target[key] = value;
       }
       if (childMetadataMerged) target.variantMetadataMerged = true;
@@ -701,6 +705,14 @@
         const removable = [];
         for (const entry of list) {
           if (entry.id === target.id || !variants.has(entry.resourceUrl)) continue;
+          // A master with several renditions does not have a single unknown
+          // size we can infer from whichever child happens to finish first.
+          if (variants.size === 1 && !(target.width > 0 && target.height > 0) &&
+              Number.isFinite(entry.width) && Number.isFinite(entry.height) &&
+              entry.width > 0 && entry.height > 0) {
+            target.width = entry.width;
+            target.height = entry.height;
+          }
           const isUpdatedChild = Boolean(childMetadataMerged && entry.id === media.id);
           const hasMetadata = Number(entry.duration) > 0 || typeof entry.isLive === 'boolean';
           if (!isUpdatedChild && !hasMetadata) continue;

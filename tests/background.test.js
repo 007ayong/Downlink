@@ -642,6 +642,48 @@ test('HLS master metadata merges a captured variant and removes its duplicate ca
   assert.equal(manager.getState().badgeCounts[3], 1);
 });
 
+test('HLS master without dimensions inherits its only variant in either probe order', () => {
+  for (const childFirst of [false, true]) {
+    const manager = loadBackgroundRuntime().__backgroundTestHooks.mediaManager;
+    const base = 'https://cdn.example.com/live/';
+    for (const id of ['master', 'child']) {
+      manager.upsertMediaResource({
+        id, tabId: 3, resourceUrl: base + id + '.m3u8',
+        filename: id + '.m3u8', kind: 'video', streamProtocol: 'hls',
+      });
+    }
+    const master = () => manager.updateMediaMetadata('master', {
+      width: 0, height: 0, duration: 0, variantUrls: [base + 'child.m3u8'], metadataFailed: false,
+    });
+    const child = () => manager.updateMediaMetadata('child', {
+      width: 1920, height: 1080, isLive: true, duration: 0, metadataFailed: false,
+    });
+    if (childFirst) { child(); master(); } else { master(); child(); }
+    const media = manager.getState().media[3];
+    assert.equal(media.length, 1);
+    assert.deepEqual([media[0].id, media[0].width, media[0].height, media[0].isLive, media[0].duration], ['master', 1920, 1080, true, 0]);
+  }
+});
+
+test('HLS master does not guess dimensions from one of multiple variants', () => {
+  const manager = loadBackgroundRuntime().__backgroundTestHooks.mediaManager;
+  const base = 'https://cdn.example.com/vod/';
+  for (const id of ['master', 'first', 'second']) {
+    manager.upsertMediaResource({
+      id, tabId: 3, resourceUrl: base + id + '.m3u8',
+      filename: id + '.m3u8', kind: 'video', streamProtocol: 'hls',
+    });
+  }
+  manager.updateMediaMetadata('master', {
+    width: 0, height: 0, variantUrls: [base + 'first.m3u8', base + 'second.m3u8'], metadataFailed: false,
+  });
+  manager.updateMediaMetadata('first', { width: 640, height: 360, isLive: false, duration: 60 });
+  manager.updateMediaMetadata('second', { width: 1920, height: 1080, isLive: false, duration: 60 });
+  const media = manager.getState().media[3];
+  assert.equal(media.length, 1);
+  assert.deepEqual([media[0].id, media[0].width, media[0].height, media[0].isLive, media[0].duration], ['master', 0, 0, false, 60]);
+});
+
 test('known HLS variants allow the first capture and suppress refreshes after metadata merges', async () => {
   const background = loadBackgroundRuntime();
   const manager = background.__backgroundTestHooks.mediaManager;

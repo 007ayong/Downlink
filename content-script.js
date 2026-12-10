@@ -492,6 +492,59 @@
     const mediaEl = document.createElement(message.kind === 'audio' ? 'audio' : 'video');
     let settled = false;
     let xhr = null;
+    let hlsFallback = null;
+    async function probeHlsInitDimensions(lines, playlistUrl, parseMp4) {
+      const limit = 256 * 1024;
+      const map = [...lines].reverse().find((line) => /^#EXT-X-MAP:/i.test(line));
+      if (!map) return {};
+      const attributes = map.slice(map.indexOf(':') + 1);
+      const uri = attributes.match(/(?:^|,)\s*URI="([^"]+)"/i)?.[1];
+      if (!uri) return {};
+      // An explicit BYTERANGE can point to an init section inside a larger file.
+      // Never guess an implicit offset or read the complete media object.
+      const hasRange = /(?:^|,)\s*BYTERANGE\s*=/i.test(attributes);
+      const range = attributes.match(/(?:^|,)\s*BYTERANGE="(\d+)@(\d+)"/i);
+      const length = range ? Number(range[1]) : 0;
+      const start = range ? Number(range[2]) : 0;
+      const end = range ? start + length - 1 : limit - 1;
+      if (hasRange && (!range || length < 1 || length > limit || !Number.isSafeInteger(end))) return {};
+
+      let controller;
+      let timer;
+      let reader;
+      try {
+        const playlist = new URL(playlistUrl);
+        const init = new URL(uri, playlist);
+        if (!/^https?:$/.test(init.protocol) || init.origin !== playlist.origin ||
+            init.username || init.password) return {};
+        controller = new AbortController();
+        timer = setTimeout(() => controller.abort(), 2200);
+        const response = await fetch(init.href, {
+          headers: { Range: 'bytes=' + start + '-' + end },
+          credentials: 'omit', redirect: 'error', signal: controller.signal,
+        });
+        if (!response.ok || !response.body?.getReader || (range && response.status !== 206)) return {};
+        reader = response.body.getReader();
+        const bytes = new Uint8Array(range ? length : limit);
+        let size = 0;
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (size + value.byteLength > bytes.byteLength) return {};
+          bytes.set(value, size);
+          size += value.byteLength;
+        }
+        if (range && size !== length) return {};
+        const { width, height } = parseMp4(bytes.buffer.slice(0, size));
+        return width > 0 && height > 0 ? { width, height } : {};
+      } catch {
+        return {};
+      } finally {
+        clearTimeout(timer);
+        controller?.abort();
+        if (reader) { try { void reader.cancel().catch(() => {}); } catch {} }
+      }
+    }
     const parseHlsManifestMetadata = (buffer) => {
       let manifest = '';
       try {
@@ -515,11 +568,12 @@
       const bestResolution = resolutions[0] || { width: 0, height: 0 };
       const durations = Array.from(manifest.matchAll(/^#EXTINF:([0-9]+(?:\.[0-9]+)?)/gmi));
       if (!durations.length && !bestResolution.width && !variantUrls.length) return null;
-      const duration = durations.reduce((total, match) => total + Number(match[1] || 0), 0);
       const isLive = durations.length
         ? !/^#EXT-X-ENDLIST\s*$/mi.test(manifest) && !/^#EXT-X-PLAYLIST-TYPE\s*:\s*VOD\s*$/mi.test(manifest)
         : undefined;
-      return { ...bestResolution, duration, isLive, variantUrls };
+      // A live media playlist lists only its rolling segment window.
+      const duration = isLive === true ? 0 : durations.reduce((total, match) => total + Number(match[1] || 0), 0);
+      return { ...bestResolution, duration, isLive, variantUrls, initLines: durations.length && !bestResolution.width ? lines : null };
     };
     const parseMp4Metadata = (buffer) => {
       const bytes = new Uint8Array(buffer);
@@ -591,7 +645,7 @@
       } catch {}
       sendResponse(result);
     };
-    const timeout = setTimeout(() => finish({ ok: false, error: 'metadata-timeout' }), 12000);
+    const timeout = setTimeout(() => finish(hlsFallback || { ok: false, error: 'metadata-timeout' }), 12000);
 
     mediaEl.preload = 'metadata';
     mediaEl.muted = true;
@@ -641,7 +695,7 @@
         }
         const hlsMetadata = parseHlsManifestMetadata(xhr.response);
         if (hlsMetadata) {
-          finish({
+          hlsFallback = {
             ok: true,
             width: hlsMetadata.width,
             height: hlsMetadata.height,
@@ -649,7 +703,13 @@
             isLive: hlsMetadata.isLive,
             variantUrls: hlsMetadata.variantUrls,
             kind: 'video',
-          });
+          };
+          if (hlsMetadata.initLines) {
+            void probeHlsInitDimensions(hlsMetadata.initLines, xhr.responseURL || resourceUrl, parseMp4Metadata)
+              .then((dimensions) => finish({ ...hlsFallback, ...dimensions }));
+          } else {
+            finish(hlsFallback);
+          }
           return;
         }
         const { width, height, duration } = parseMp4Metadata(xhr.response);

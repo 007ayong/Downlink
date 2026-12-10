@@ -306,6 +306,85 @@ test('Safari content script parses finite HLS manifests before media-element pro
   assert.match(source, /isLive: hlsMetadata\.isLive/);
 });
 
+test('Safari HLS source-page probe preserves VOD duration but not the live window', async () => {
+  const source = fs.readFileSync(path.join(__dirname, '..', 'content-script.js'), 'utf8');
+  const start = source.indexOf('  function probeMediaMetadataInPage(');
+  const end = source.indexOf('\n  function ', start + 4);
+  const base = '#EXTM3U\n#EXTINF:2.25,\none.m4s\n#EXTINF:3.92,\ntwo.m4s\n';
+  let manifest = base;
+  class ManifestXHR {
+    open() {}
+    setRequestHeader() {}
+    abort() {}
+    send() {
+      this.status = 200;
+      this.response = new TextEncoder().encode(manifest).buffer;
+      queueMicrotask(() => this.onload());
+    }
+  }
+  const probe = vm.runInNewContext(source.slice(start, end) + '\nprobeMediaMetadataInPage', {
+    URL, TextDecoder, ArrayBuffer, Uint8Array, XMLHttpRequest: ManifestXHR, setTimeout, clearTimeout,
+    document: { createElement: () => ({ style: {}, addEventListener() {} }), body: { appendChild() {} } },
+  });
+  const inspect = () => new Promise((resolve) => probe({
+    kind: 'video', streamProtocol: 'hls', resourceUrl: 'https://cdn.example.com/index.m3u8',
+  }, resolve));
+  const live = await inspect();
+  assert.equal(live.isLive, true);
+  assert.equal(live.duration, 0);
+  manifest = base + '#EXT-X-ENDLIST\n';
+  const vod = await inspect();
+  assert.equal(vod.isLive, false);
+  assert.equal(vod.duration, 6.17);
+});
+
+test('Safari reads HLS init dimensions without changing a live or VOD duration', async () => {
+  const bytes = new Uint8Array(160);
+  bytes.set([0x74, 0x6b, 0x68, 0x64], 4); // tkhd
+  const view = new DataView(bytes.buffer);
+  view.setUint32(84, 1920 * 65536);
+  view.setUint32(88, 1080 * 65536);
+  const source = fs.readFileSync(path.join(__dirname, '..', 'content-script.js'), 'utf8');
+  const start = source.indexOf('  function probeMediaMetadataInPage(');
+  const end = source.indexOf('\n  function ', start + 4);
+  const requests = [];
+  const base = '#EXTM3U\n#EXT-X-MAP:URI="init.mp4"\n#EXTINF:6,\nsegment.m4s\n';
+  let manifest = base;
+  let response = () => new Response(bytes);
+  class ManifestXHR {
+    open() {}
+    setRequestHeader() {}
+    abort() {}
+    send() {
+      this.status = 200;
+      this.response = new TextEncoder().encode(manifest).buffer;
+      queueMicrotask(() => this.onload());
+    }
+  }
+  const probe = vm.runInNewContext(source.slice(start, end) + '\nprobeMediaMetadataInPage', {
+    URL, TextDecoder, ArrayBuffer, Uint8Array, DataView, AbortController,
+    XMLHttpRequest: ManifestXHR, setTimeout, clearTimeout,
+    fetch: async (url, options) => { requests.push({ url, options }); return response(); },
+    document: { createElement: () => ({ style: {}, addEventListener() {} }), body: { appendChild() {} } },
+  });
+  const inspect = () => new Promise((resolve) => probe({
+    kind: 'video', streamProtocol: 'hls', resourceUrl: 'https://cdn.example.com/live/index.m3u8',
+  }, resolve));
+  let result = await inspect();
+  assert.deepEqual([result.width, result.height, result.duration, result.isLive], [1920, 1080, 0, true]);
+  assert.equal(requests[0].url, 'https://cdn.example.com/live/init.mp4');
+  assert.equal(requests[0].options.headers.Range, 'bytes=0-262143');
+  manifest = base + '#EXT-X-ENDLIST\n';
+  result = await inspect();
+  assert.deepEqual([result.width, result.height, result.duration, result.isLive], [1920, 1080, 6, false]);
+  response = () => new Response(null, { status: 403 });
+  result = await inspect();
+  assert.deepEqual([result.ok, result.width, result.duration, result.isLive], [true, 0, 6, false]);
+  response = () => new Response(new Uint8Array(262145));
+  result = await inspect();
+  assert.deepEqual([result.ok, result.width, result.duration, result.isLive], [true, 0, 6, false]);
+});
+
 test('Safari background metadata probing uses the Promise form of tabs.sendMessage', () => {
   const source = readSafariBackground();
   const start = source.indexOf('function probeMediaMetadataInTab');

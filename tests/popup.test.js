@@ -281,6 +281,8 @@ function loadPopupRuntime(options = {}) {
     Uint8Array,
     TextDecoder,
     XMLHttpRequest: options.XMLHttpRequest,
+    fetch: options.fetch,
+    AbortController,
     URL,
     URLSearchParams,
     setTimeout,
@@ -1598,6 +1600,93 @@ test('Chromium and Firefox probe HLS manifests in the source tab before extensio
   const update = popup.chrome._sentMessages.find((message) => message?.type === 'UPDATE_MEDIA_METADATA');
   assert.equal(update.duration, 125.5);
   assert.equal(update.isLive, false);
+});
+
+test('Chrome HLS probe does not report a rolling live window as duration', async () => {
+  const manifest = '#EXTM3U\n#EXTINF:2.25,\none.m4s\n#EXTINF:3.92,\ntwo.m4s\n';
+  class LiveManifestXMLHttpRequest {
+    open() {}
+    setRequestHeader() {}
+    abort() {}
+    send() {
+      this.status = 200;
+      this.response = new TextEncoder().encode(manifest).buffer;
+      queueMicrotask(() => this.onload?.());
+    }
+  }
+  const popup = loadPopupRuntime({
+    XMLHttpRequest: LiveManifestXMLHttpRequest,
+    scriptingExecuteScript: (details) => details.func(...details.args),
+  });
+  popup.loadMediaMetadata({
+    id: 'media_hls_live', tabId: 9,
+    resourceUrl: 'https://cdn.example.com/live/index.m3u8',
+    filename: 'index.m3u8', kind: 'video', streamProtocol: 'hls',
+  }, popup.document.createElement('div'));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  const update = popup.chrome._sentMessages.find((message) => message?.type === 'UPDATE_MEDIA_METADATA');
+  assert.equal(update.isLive, true);
+  assert.equal(update.duration, 0);
+});
+
+test('live media cards hide stale finite durations on Chrome and Safari', () => {
+  for (const runtimeUrl of ['chrome-extension://test/', 'safari-web-extension://test/']) {
+    const popup = loadPopupRuntime({ runtimeUrl });
+    const media = { id: 'hls', filename: 'index.m3u8', streamProtocol: 'hls', kind: 'video', duration: 6.17 };
+    const labels = { durationText: '0:06', resolutionText: '', iconSrc: '', displayFilename: media.filename };
+    const durationFacts = (isLive) => popup.createMediaCard({ ...media, isLive }, labels)
+      .querySelectorAll('.media-fact').map((fact) => fact.children.at(-1).textContent);
+    assert.deepEqual(durationFacts(true), []);
+    assert.deepEqual(durationFacts(false), ['0:06']);
+  }
+});
+
+test('Chromium probes only the same-origin HLS init section, respecting explicit byte ranges', async () => {
+  const bytes = new Uint8Array(160);
+  bytes.set([0x74, 0x6b, 0x68, 0x64], 4); // tkhd
+  const view = new DataView(bytes.buffer);
+  view.setUint32(84, 1920 * 65536);
+  view.setUint32(88, 1080 * 65536);
+  for (const [map, expected] of [
+    ['URI="init.mp4?asset=1",BYTERANGE="160@40"', true],
+    ['URI="https://unrelated.example/init.mp4"', false],
+    ['URI="init.mp4",BYTERANGE="160"', false],
+  ]) {
+    const manifest = '#EXTM3U\n#EXT-X-MAP:' + map + '\n#EXTINF:6,\nsegment.m4s\n';
+    class ManifestXHR {
+      open() {}
+      setRequestHeader() {}
+      abort() {}
+      send() {
+        this.status = 200;
+        this.response = new TextEncoder().encode(manifest).buffer;
+        queueMicrotask(() => this.onload());
+      }
+    }
+    const requests = [];
+    const popup = loadPopupRuntime({
+      XMLHttpRequest: ManifestXHR,
+      scriptingExecuteScript: (details) => details.func(...details.args),
+      fetch: async (url, options) => {
+        requests.push({ url, options });
+        return new Response(bytes, { status: 206 });
+      },
+    });
+    popup.loadMediaMetadata({
+      id: 'live-init', tabId: 9, kind: 'video', streamProtocol: 'hls',
+      resourceUrl: 'https://cdn.example.com/live/index.m3u8?playlist=secret',
+    }, popup.document.createElement('div'));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const update = popup.chrome._sentMessages.find((message) => message?.type === 'UPDATE_MEDIA_METADATA');
+    assert.deepEqual([update.width, update.height, update.duration, update.isLive], expected ? [1920, 1080, 0, true] : [0, 0, 0, true]);
+    assert.equal(requests.length, expected ? 1 : 0);
+    if (expected) {
+      assert.equal(requests[0].url, 'https://cdn.example.com/live/init.mp4?asset=1');
+      assert.equal(requests[0].options.headers.Range, 'bytes=40-199');
+      assert.equal(requests[0].options.credentials, 'omit');
+      assert.equal(requests[0].options.redirect, 'error');
+    }
+  }
 });
 
 test('Chromium HLS probe reads the highest resolution from a master playlist', async () => {

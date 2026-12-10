@@ -1010,7 +1010,7 @@ function createMediaCard(item, { iconSrc, durationText, resolutionText, displayF
     meta.appendChild(createMediaFact('size', item.size ? fmt(item.size) : popupAppT('unknownSize', undefined, '大小未知')));
   }
   if (resolutionText) meta.appendChild(createMediaFact('resolution', resolutionText, 'media-resolution'));
-  if (durationText) meta.appendChild(createMediaFact('duration', durationText));
+  if (durationText && displayKind !== 'live') meta.appendChild(createMediaFact('duration', durationText));
 
   info.appendChild(titleRow);
   info.appendChild(urlEl);
@@ -1533,6 +1533,138 @@ function isSafariPopupRuntime() {
 function probeMediaMetadataInMainWorld(resourceUrl) {
   return new Promise((resolve) => {
     let settled = false;
+    let hlsFallback = null;
+    async function probeHlsInitDimensions(lines, playlistUrl, parseMp4) {
+      const limit = 256 * 1024;
+      const map = [...lines].reverse().find((line) => /^#EXT-X-MAP:/i.test(line));
+      if (!map) return {};
+      const attributes = map.slice(map.indexOf(':') + 1);
+      const uri = attributes.match(/(?:^|,)\s*URI="([^"]+)"/i)?.[1];
+      if (!uri) return {};
+      // An explicit BYTERANGE can point to an init section inside a larger file.
+      // Never guess an implicit offset or read the complete media object.
+      const hasRange = /(?:^|,)\s*BYTERANGE\s*=/i.test(attributes);
+      const range = attributes.match(/(?:^|,)\s*BYTERANGE="(\d+)@(\d+)"/i);
+      const length = range ? Number(range[1]) : 0;
+      const start = range ? Number(range[2]) : 0;
+      const end = range ? start + length - 1 : limit - 1;
+      if (hasRange && (!range || length < 1 || length > limit || !Number.isSafeInteger(end))) return {};
+
+      let controller;
+      let timer;
+      let reader;
+      try {
+        const playlist = new URL(playlistUrl);
+        const init = new URL(uri, playlist);
+        if (!/^https?:$/.test(init.protocol) || init.origin !== playlist.origin ||
+            init.username || init.password) return {};
+        controller = new AbortController();
+        timer = setTimeout(() => controller.abort(), 2200);
+        const response = await fetch(init.href, {
+          headers: { Range: 'bytes=' + start + '-' + end },
+          credentials: 'omit', redirect: 'error', signal: controller.signal,
+        });
+        if (!response.ok || !response.body?.getReader || (range && response.status !== 206)) return {};
+        reader = response.body.getReader();
+        const bytes = new Uint8Array(range ? length : limit);
+        let size = 0;
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (size + value.byteLength > bytes.byteLength) return {};
+          bytes.set(value, size);
+          size += value.byteLength;
+        }
+        if (range && size !== length) return {};
+        const { width, height } = parseMp4(bytes.buffer.slice(0, size));
+        return width > 0 && height > 0 ? { width, height } : {};
+      } catch {
+        return {};
+      } finally {
+        clearTimeout(timer);
+        controller?.abort();
+        if (reader) { try { void reader.cancel().catch(() => {}); } catch {} }
+      }
+    }
+    function parseMp4Metadata(buffer) {
+    const bytes = new Uint8Array(buffer);
+    const view = new DataView(buffer);
+    let width = 0;
+    let height = 0;
+    let duration = 0;
+    let movieTimescale = 0;
+    let movieFragmentDuration = 0;
+    const readUint64 = (offset) => {
+      if (offset + 8 > view.byteLength) return 0;
+      return view.getUint32(offset) * 4294967296 + view.getUint32(offset + 4);
+    };
+    const readBoxDuration = (index) => {
+      const version = bytes[index + 4];
+      const timescaleOffset = index + (version === 1 ? 28 : 16);
+      const durationOffset = index + (version === 1 ? 32 : 20);
+      if (durationOffset + (version === 1 ? 8 : 4) > bytes.length) return null;
+      const timescale = view.getUint32(timescaleOffset);
+      const value = version === 1 ? readUint64(durationOffset) : view.getUint32(durationOffset);
+      if (!timescale || !value || value === 0xffffffff) return null;
+      return { seconds: value / timescale, timescale };
+    };
+    for (let index = 0; index + 100 < bytes.length; index += 1) {
+      const isMvhd = bytes[index] === 0x6d && bytes[index + 1] === 0x76 &&
+        bytes[index + 2] === 0x68 && bytes[index + 3] === 0x64;
+      const isMdhd = bytes[index] === 0x6d && bytes[index + 1] === 0x64 &&
+        bytes[index + 2] === 0x68 && bytes[index + 3] === 0x64;
+      if (isMvhd || isMdhd) {
+        if (isMvhd) {
+          const timescaleOffset = index + (bytes[index + 4] === 1 ? 28 : 16);
+          if (timescaleOffset + 4 <= bytes.length) movieTimescale = view.getUint32(timescaleOffset);
+        }
+        const parsed = readBoxDuration(index);
+        if (parsed) {
+          duration = Math.max(duration, parsed.seconds);
+        }
+      }
+      const isMehd = bytes[index] === 0x6d && bytes[index + 1] === 0x65 &&
+        bytes[index + 2] === 0x68 && bytes[index + 3] === 0x64;
+      if (isMehd && index + 16 <= bytes.length) {
+        movieFragmentDuration = bytes[index + 4] === 1
+          ? readUint64(index + 8)
+          : view.getUint32(index + 8);
+      }
+      const isSidx = bytes[index] === 0x73 && bytes[index + 1] === 0x69 &&
+        bytes[index + 2] === 0x64 && bytes[index + 3] === 0x78;
+      if (isSidx && index + 32 <= bytes.length) {
+        const version = bytes[index + 4];
+        const timescale = view.getUint32(index + 12);
+        const referenceCountOffset = index + (version === 1 ? 34 : 26);
+        const entriesOffset = referenceCountOffset + 2;
+        if (timescale && entriesOffset <= bytes.length) {
+          const referenceCount = view.getUint16(referenceCountOffset);
+          let totalDuration = 0;
+          for (let entry = 0; entry < referenceCount; entry += 1) {
+            const entryOffset = entriesOffset + entry * 12;
+            if (entryOffset + 12 > bytes.length) break;
+            totalDuration += view.getUint32(entryOffset + 4);
+          }
+          if (totalDuration) duration = Math.max(duration, totalDuration / timescale);
+        }
+      }
+      if (bytes[index] !== 0x74 || bytes[index + 1] !== 0x6b ||
+          bytes[index + 2] !== 0x68 || bytes[index + 3] !== 0x64) continue;
+      const dimensionOffset = bytes[index + 4] === 1 ? 92 : 80;
+      if (index + dimensionOffset + 8 > bytes.length) continue;
+      const trackWidth = Math.round(view.getUint32(index + dimensionOffset) / 65536);
+      const trackHeight = Math.round(view.getUint32(index + dimensionOffset + 4) / 65536);
+      // Audio tracks have zero dimensions; preserve the video track's size.
+      if (trackWidth > 0 && trackHeight > 0 && trackWidth * trackHeight > width * height) {
+        width = trackWidth;
+        height = trackHeight;
+      }
+    }
+    if (!duration && movieTimescale && movieFragmentDuration) {
+      duration = movieFragmentDuration / movieTimescale;
+    }
+      return { width, height, duration };
+    }
     const finish = (result) => {
       if (settled) return;
       settled = true;
@@ -1540,7 +1672,7 @@ function probeMediaMetadataInMainWorld(resourceUrl) {
       try { xhr.abort(); } catch {}
       resolve(result);
     };
-    const timeout = setTimeout(() => finish({ ok: false, error: 'metadata-timeout' }), 12000);
+    const timeout = setTimeout(() => finish(hlsFallback || { ok: false, error: 'metadata-timeout' }), 12000);
     const xhr = new XMLHttpRequest();
     try {
       xhr.open('GET', resourceUrl, true);
@@ -1575,90 +1707,22 @@ function probeMediaMetadataInMainWorld(resourceUrl) {
           const bestResolution = resolutions[0] || { width: 0, height: 0 };
           const durations = Array.from(manifest.matchAll(/^#EXTINF:([0-9]+(?:\.[0-9]+)?)/gmi));
           if (durations.length || bestResolution.width || variantUrls.length) {
-            const duration = durations.reduce((total, match) => total + Number(match[1] || 0), 0);
             const liveState = durations.length
               ? { isLive: !/^#EXT-X-ENDLIST\s*$/mi.test(manifest) && !/^#EXT-X-PLAYLIST-TYPE\s*:\s*VOD\s*$/mi.test(manifest) }
               : {};
-            finish({ ok: true, ...bestResolution, duration, ...liveState, variantUrls, kind: 'video' });
+            // A live media playlist lists only its rolling segment window.
+            const duration = liveState.isLive === true ? 0 : durations.reduce((total, match) => total + Number(match[1] || 0), 0);
+            hlsFallback = { ok: true, ...bestResolution, duration, ...liveState, variantUrls, kind: 'video' };
+            if (durations.length && !bestResolution.width) {
+              void probeHlsInitDimensions(lines, xhr.responseURL || resourceUrl, parseMp4Metadata)
+                .then((dimensions) => finish({ ...hlsFallback, ...dimensions }));
+            } else {
+              finish(hlsFallback);
+            }
             return;
           }
         }
-        const bytes = new Uint8Array(xhr.response);
-        const view = new DataView(xhr.response);
-        let width = 0;
-        let height = 0;
-        let duration = 0;
-        let movieTimescale = 0;
-        let movieFragmentDuration = 0;
-        const readUint64 = (offset) => {
-          if (offset + 8 > view.byteLength) return 0;
-          return view.getUint32(offset) * 4294967296 + view.getUint32(offset + 4);
-        };
-        const readBoxDuration = (index) => {
-          const version = bytes[index + 4];
-          const timescaleOffset = index + (version === 1 ? 28 : 16);
-          const durationOffset = index + (version === 1 ? 32 : 20);
-          if (durationOffset + (version === 1 ? 8 : 4) > bytes.length) return null;
-          const timescale = view.getUint32(timescaleOffset);
-          const value = version === 1 ? readUint64(durationOffset) : view.getUint32(durationOffset);
-          if (!timescale || !value || value === 0xffffffff) return null;
-          return { seconds: value / timescale, timescale };
-        };
-        for (let index = 0; index + 100 < bytes.length; index += 1) {
-          const isMvhd = bytes[index] === 0x6d && bytes[index + 1] === 0x76 &&
-            bytes[index + 2] === 0x68 && bytes[index + 3] === 0x64;
-          const isMdhd = bytes[index] === 0x6d && bytes[index + 1] === 0x64 &&
-            bytes[index + 2] === 0x68 && bytes[index + 3] === 0x64;
-          if (isMvhd || isMdhd) {
-            if (isMvhd) {
-              const timescaleOffset = index + (bytes[index + 4] === 1 ? 28 : 16);
-              if (timescaleOffset + 4 <= bytes.length) movieTimescale = view.getUint32(timescaleOffset);
-            }
-            const parsed = readBoxDuration(index);
-            if (parsed) {
-              duration = Math.max(duration, parsed.seconds);
-            }
-          }
-          const isMehd = bytes[index] === 0x6d && bytes[index + 1] === 0x65 &&
-            bytes[index + 2] === 0x68 && bytes[index + 3] === 0x64;
-          if (isMehd && index + 16 <= bytes.length) {
-            movieFragmentDuration = bytes[index + 4] === 1
-              ? readUint64(index + 8)
-              : view.getUint32(index + 8);
-          }
-          const isSidx = bytes[index] === 0x73 && bytes[index + 1] === 0x69 &&
-            bytes[index + 2] === 0x64 && bytes[index + 3] === 0x78;
-          if (isSidx && index + 32 <= bytes.length) {
-            const version = bytes[index + 4];
-            const timescale = view.getUint32(index + 12);
-            const referenceCountOffset = index + (version === 1 ? 34 : 26);
-            const entriesOffset = referenceCountOffset + 2;
-            if (timescale && entriesOffset <= bytes.length) {
-              const referenceCount = view.getUint16(referenceCountOffset);
-              let totalDuration = 0;
-              for (let entry = 0; entry < referenceCount; entry += 1) {
-                const entryOffset = entriesOffset + entry * 12;
-                if (entryOffset + 12 > bytes.length) break;
-                totalDuration += view.getUint32(entryOffset + 4);
-              }
-              if (totalDuration) duration = Math.max(duration, totalDuration / timescale);
-            }
-          }
-          if (bytes[index] !== 0x74 || bytes[index + 1] !== 0x6b ||
-              bytes[index + 2] !== 0x68 || bytes[index + 3] !== 0x64) continue;
-          const dimensionOffset = bytes[index + 4] === 1 ? 92 : 80;
-          if (index + dimensionOffset + 8 > bytes.length) continue;
-          const trackWidth = Math.round(view.getUint32(index + dimensionOffset) / 65536);
-          const trackHeight = Math.round(view.getUint32(index + dimensionOffset + 4) / 65536);
-          // Audio tracks have zero dimensions; preserve the video track's size.
-          if (trackWidth > 0 && trackHeight > 0 && trackWidth * trackHeight > width * height) {
-            width = trackWidth;
-            height = trackHeight;
-          }
-        }
-        if (!duration && movieTimescale && movieFragmentDuration) {
-          duration = movieFragmentDuration / movieTimescale;
-        }
+        const { width, height, duration } = parseMp4Metadata(xhr.response);
         if (!width && !height && !duration) {
           finish({ ok: false, error: 'metadata-not-found' });
           return;
