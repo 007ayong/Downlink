@@ -7,6 +7,7 @@
   let storedCaptureExtensions;
   let safariAllowlistPatterns = [];
   let effectiveSafariRules;
+  let safariFrameObserver;
   let activeConfigStorageArea = '';
 
   function isSafariExtensionRuntime() {
@@ -50,6 +51,51 @@
     const rules = effectiveSafariRules ?? defaults?.resolveSafariDownloadRules(value, overrides);
     const patterns = defaults?.buildSafariDownloadAllowlistPatterns(rules) || [];
     safariAllowlistPatterns = patterns.map((pattern) => new RegExp(pattern));
+  }
+
+  function observeSafariFrameDownloads(rules) {
+    safariFrameObserver?.disconnect();
+    if (!isSafariExtensionRuntime() || !/^https?:\/\//i.test(window.location.href || '')) return;
+    const patterns = globalThis.ConfigDefaults?.buildSafariDownloadAllowlistPatterns(rules || '') || [];
+    if (!patterns.length) return;
+    const matchers = patterns.map((pattern) => new RegExp(pattern));
+
+    safariFrameObserver = new MutationObserver((records) => {
+      const urls = new Set();
+      const frames = new Map();
+      for (const record of records) {
+        if (record.type === 'attributes' && record.target.localName === 'iframe') {
+          if (record.oldValue && record.oldValue !== 'about:blank') frames.set(record.target, record.oldValue);
+          else if (!frames.has(record.target)) frames.set(record.target, '');
+        }
+        for (const node of record.addedNodes || []) {
+          if (node.localName === 'iframe' && !frames.has(node)) frames.set(node, '');
+          for (const frame of node.querySelectorAll?.('iframe[src]') || []) {
+            if (!frames.has(frame)) frames.set(frame, '');
+          }
+        }
+      }
+      for (const [frame, previousSrc] of frames) {
+        const currentSrc = frame.getAttribute('src');
+        const src = currentSrc && currentSrc !== 'about:blank' ? currentSrc : previousSrc;
+        if (!src) continue;
+        try {
+          const target = new URL(src, document.baseURI || window.location.href);
+          target.hash = '';
+          if (matchers.some((pattern) => pattern.test(target.href))) urls.add(target.href);
+        } catch {}
+      }
+      for (const url of urls) {
+        sendRuntimeMessage({ type: 'CAPTURE_SAFARI_IFRAME_NAVIGATION', url }).catch(() => {});
+      }
+    });
+    safariFrameObserver.observe(document, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['src'],
+      attributeOldValue: true,
+    });
   }
 
   function applyStoredCaptureSettings(stored, fallback = {}) {
@@ -98,6 +144,7 @@
     } catch {}
 
     effectiveSafariRules = localStored.effectiveSafariDownloadRules;
+    observeSafariFrameDownloads(localStored.effectiveSafariFrameDownloadRules);
     const localHasConfig = Object.prototype.hasOwnProperty.call(localStored, 'captureExtensions');
     if (localStored?.[configStorageAreaKey] === 'local') {
       activeConfigStorageArea = 'local';
@@ -145,7 +192,7 @@
   function safariLocalBridgeTarget() {
     if (!isSafariExtensionRuntime()) return '';
     const match = String(window.location.href || '').match(
-      /^http:\/\/127\.0\.0\.1:\d+\/downlink-dnr\/[a-f0-9-]+\/(?:\?url=[^#]*)?#(https?:\/\/.*)$/i
+      /^http:\/\/127\.0\.0\.1:\d+\/downlink-dnr\/[a-f0-9-]+\/(?:\?(?:iframe=1&)?url=[^#]*)?#(https?:\/\/.*)$/i
     );
     return match?.[1] || '';
   }
@@ -158,6 +205,10 @@
     const recover = () => {
       if (recovered) return;
       recovered = true;
+      if (window !== window.top) {
+        window.location.replace('about:blank');
+        return;
+      }
       if (window.history.length > 1) {
         window.history.back();
         return;
@@ -392,6 +443,9 @@
 
   loadStoredCaptureSettings().catch(() => applyCaptureExtensions(defaultCaptureExtensions));
   chrome.storage.onChanged?.addListener?.((changes, areaName) => {
+    if (areaName === 'local' && changes.effectiveSafariFrameDownloadRules) {
+      observeSafariFrameDownloads(changes.effectiveSafariFrameDownloadRules.newValue);
+    }
     if (areaName === 'local' && changes.effectiveSafariDownloadRules) {
       effectiveSafariRules = changes.effectiveSafariDownloadRules.newValue;
       applySafariDownloadAllowlist();

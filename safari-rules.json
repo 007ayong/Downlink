@@ -4,5 +4,8 @@
     "download.winapps.cc/download/",
     "github.com/*/*/releases/download/*/*",
     "github.com/*/*/releases/latest/download/*"
+  ],
+  "iframeRules": [
+    "*.weiyun.com/ftn_handler/"
   ]
 }

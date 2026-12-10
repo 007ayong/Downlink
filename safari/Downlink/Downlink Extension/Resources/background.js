@@ -640,11 +640,14 @@ function isBrowserLocalDownloadUrl(url = '') {
 
 let appSafariRules;
 let publishedSafariRules;
+let publishedSafariFrameRules;
 
 function effectiveSafariRules(nextConfig = config) {
   const defaults = globalThis.ConfigDefaults;
   const baseline = defaults.DEFAULT_SAFARI_DOWNLOAD_ALLOWLIST;
-  const local = appSafariRules?.localRules ?? nextConfig.safariDownloadAllowlist ?? baseline;
+  const local = appSafariRules?.frameRules?.length && !appSafariRules.localRules
+    ? nextConfig.safariDownloadAllowlist ?? baseline
+    : appSafariRules?.localRules ?? nextConfig.safariDownloadAllowlist ?? baseline;
   if (!appSafariRules?.rules?.length) return local;
   const overrides = defaults.getSafariDownloadRuleOverrides(local, baseline);
   return defaults.resolveSafariDownloadRules(local, overrides, [baseline, ...appSafariRules.rules].join(', '));
@@ -659,16 +662,42 @@ async function refreshAppSafariRules() {
   if (response && typeof response === 'object') {
     const defaults = globalThis.ConfigDefaults;
     const valid = (rule) => typeof rule === 'string' && defaults.buildSafariDownloadAllowlistPatterns(rule).length === 1;
+    const local = typeof response.localRules === 'string'
+      ? response.localRules.split(/[,\n]/).map((rule) => rule.trim())
+      : undefined;
     appSafariRules = {
-      localRules: typeof response.localRules === 'string' ? response.localRules.split(/[,\n]/).map((rule) => rule.trim()).filter(valid).join(', ') : undefined,
+      localRules: local?.filter(valid).join(', '),
+      frameRules: local?.filter((rule) => rule.startsWith('iframe:'))
+        .map((rule) => rule.slice('iframe:'.length)).filter(valid),
       rules: Array.isArray(response.rules) ? response.rules.filter(valid) : [],
+      remoteFrameRules: Array.isArray(response.iframeRules) ? response.iframeRules.filter(valid) : [],
     };
   }
   const rules = effectiveSafariRules();
-  if (rules !== publishedSafariRules) {
-    await storageSet(chrome.storage.local, { effectiveSafariDownloadRules: rules });
+  const frameRules = effectiveSafariFrameRules();
+  if (rules !== publishedSafariRules || frameRules !== publishedSafariFrameRules) {
+    await storageSet(chrome.storage.local, {
+      effectiveSafariDownloadRules: rules,
+      effectiveSafariFrameDownloadRules: frameRules,
+    });
     publishedSafariRules = rules;
+    publishedSafariFrameRules = frameRules;
   }
+}
+
+function effectiveSafariFrameRules() {
+  return [...new Set([
+    ...(appSafariRules?.frameRules || []),
+    ...(appSafariRules?.remoteFrameRules || []),
+  ])].join(', ');
+}
+
+function safariFrameDownloadPatterns() {
+  return globalThis.ConfigDefaults.buildSafariDownloadAllowlistPatterns(effectiveSafariFrameRules());
+}
+
+function matchesSafariFrameDownloadRule(url) {
+  return safariFrameDownloadPatterns().some((pattern) => new RegExp(pattern).test(url));
 }
 
 function buildSafariDownloadRedirectPatterns(nextConfig = config) {
@@ -691,6 +720,12 @@ function buildSafariDownloadRedirectPatterns(nextConfig = config) {
   return [
     ...[...extensionPatterns, ...volumePatterns].map((regexFilter) => ({ regexFilter, isUrlFilterCaseSensitive: false })),
     ...allowlistPatterns.map((regexFilter) => ({ regexFilter, isUrlFilterCaseSensitive: true })),
+    ...safariFrameDownloadPatterns().map((regexFilter) => ({
+      regexFilter,
+      isUrlFilterCaseSensitive: true,
+      resourceTypes: ['sub_frame'],
+      requestMethods: ['get'],
+    })),
   ];
 }
 
@@ -777,7 +812,7 @@ function safariLocalBridgeTargetUrl(value = '') {
   }
 }
 
-function safariLocalBridgeRequestTargetUrl(value = '') {
+function safariLocalBridgeRequestTargetUrl(value = '', { iframe = false } = {}) {
   try {
     const parsed = new URL(String(value || ''));
     if (!isValidSafariLocalBridgeUrl(`${parsed.origin}${parsed.pathname.replace(/\/$/, '')}`)) return '';
@@ -785,11 +820,9 @@ function safariLocalBridgeRequestTargetUrl(value = '') {
       const activeBridge = new URL(safariLocalBridgeUrl);
       if (parsed.origin !== activeBridge.origin || parsed.pathname !== `${activeBridge.pathname}/`) return '';
     }
-    const marker = '?url=';
-    const serialized = String(value || '').split('#', 1)[0];
-    const markerIndex = serialized.indexOf(marker);
-    if (markerIndex < 0) return '';
-    const carriedValue = serialized.slice(markerIndex + marker.length);
+    const marker = iframe ? '?iframe=1&url=' : '?url=';
+    if (!parsed.search.startsWith(marker)) return '';
+    const carriedValue = parsed.search.slice(marker.length);
     let targetUrl = carriedValue;
     // Preserve percent-encoding inside an already serialized target URL. Only
     // decode when Safari encoded the entire scheme as a query value.
@@ -802,6 +835,11 @@ function safariLocalBridgeRequestTargetUrl(value = '') {
   } catch {
     return '';
   }
+}
+
+function safariFrameBridgeTargetUrl(value = '') {
+  if (!safariLocalBridgeUrl || !String(value).startsWith(`${safariLocalBridgeUrl}/?iframe=1&url=`)) return '';
+  return safariLocalBridgeRequestTargetUrl(value, { iframe: true });
 }
 
 function isValidSafariLocalBridgeMessageContext(senderUrl = '', targetUrl = '', candidate = null) {
@@ -950,7 +988,7 @@ async function installSafariDnrBypassRule(tabId, url = '') {
             // takeover rule again and creates a browser + Downlink duplicate.
             regexFilter: '^https?://',
             isUrlFilterCaseSensitive: false,
-            resourceTypes: ['main_frame', 'other'],
+            resourceTypes: ['main_frame', 'sub_frame', 'other'],
             tabIds: [tabId],
           },
         }],
@@ -1088,7 +1126,8 @@ async function syncSafariDownloadRedirectRules() {
   if (rulesKey === safariDownloadRulesKey) return true;
 
   const supportedPatterns = [];
-  for (const { regexFilter, isUrlFilterCaseSensitive } of redirectPatterns) {
+  for (const pattern of redirectPatterns) {
+    const { regexFilter } = pattern;
     const ruleId = SAFARI_DOWNLOAD_REDIRECT_RULE_IDS[supportedPatterns.length];
     if (ruleId === undefined) {
       writeProbeLog('DNR download rule limit reached', { limit: SAFARI_DOWNLOAD_REDIRECT_RULE_IDS.length });
@@ -1113,9 +1152,9 @@ async function syncSafariDownloadRedirectRules() {
         continue;
       }
     }
-    supportedPatterns.push({ ruleId, regexFilter, isUrlFilterCaseSensitive });
+    supportedPatterns.push({ ruleId, ...pattern });
   }
-  const addRules = supportedPatterns.map(({ ruleId, regexFilter, isUrlFilterCaseSensitive }) => ({
+  const addRules = supportedPatterns.map(({ ruleId, regexFilter, isUrlFilterCaseSensitive, ...scope }) => ({
     id: ruleId,
     priority: 10,
     action: {
@@ -1124,7 +1163,9 @@ async function syncSafariDownloadRedirectRules() {
       // Safari download can be classified as `other`, in which case no bridge
       // document/content script exists; onSendHeaders reads the query instead.
       // Main-frame navigations continue to use the fragment confirmation.
-      redirect: { regexSubstitution: `${bridgeUrl}/?url=\\1#\\1` },
+      redirect: scope.resourceTypes?.includes('sub_frame')
+        ? { regexSubstitution: `${bridgeUrl}/?iframe=1&url=\\1#\\1` }
+        : { regexSubstitution: `${bridgeUrl}/?url=\\1#\\1` },
     },
     condition: {
       regexFilter,
@@ -1132,6 +1173,7 @@ async function syncSafariDownloadRedirectRules() {
       // Safari may reclassify a main-frame navigation as "other" after one or
       // more redirects when the response becomes a browser download.
       resourceTypes: ['main_frame', 'other'],
+      ...scope,
     },
   }));
   const desiredBridge = config.autoCapture ? safariLocalBridgeUrl : '';
@@ -1998,7 +2040,7 @@ async function queueOrSendCapturedDownload(taskInfo, {
   return { ok: true, pending: true, key };
 }
 
-async function resolveSafariDownloadMetadata(url, headers, referrer, { sourceFilename = '', downloadFilename = '' } = {}) {
+async function resolveSafariDownloadMetadata(url, headers, referrer, { sourceFilename = '', downloadFilename = '', isFrameDownload = false } = {}) {
   const target = new URL(url);
   target.hash = '';
   const urlFilename = preferredUrlFilename(filenameFromUrl(target.href));
@@ -2010,7 +2052,7 @@ async function resolveSafariDownloadMetadata(url, headers, referrer, { sourceFil
   let mime = hasFreshResponse ? cached.contentType || '' : '';
   let filename = filenameFromCD(contentDisposition);
   const directLanzouFilename = filenameFromLanzouUrl(target.href, filename);
-  const allowlisted = isSafariDownloadAllowlisted(target.href);
+  const allowlisted = isFrameDownload || isSafariDownloadAllowlisted(target.href);
 
   if (!filename && (allowlisted
     || (!directLanzouFilename && !downloadFilename && (!urlFilename || isLowQualityFilename(urlFilename))))) {
@@ -2102,6 +2144,7 @@ function captureSafariUrlDirectly({
   captureSource = 'safari-dnr-block',
   captureReason = 'url-extension',
   openPendingSurface = true,
+  isFrameDownload = false,
 } = {}) {
   const captureKey = `${typeof tabId === 'number' ? tabId : -1}:${url}`;
   cleanExpired(safariUrlCaptureClaims);
@@ -2114,7 +2157,7 @@ function captureSafariUrlDirectly({
       writeProbeLog('Safari URL capture skipped for active browser bypass', { tabId, url });
       return { ok: false, bypass: true, resumeUrl: url };
     }
-    if (!config.autoCapture || !isSafariDnrDownloadCandidate(url) || isDownloadInterceptionBlockedForSource(sourcePageUrl, referrer)) {
+    if (!config.autoCapture || (!isFrameDownload && !isSafariDnrDownloadCandidate(url)) || isDownloadInterceptionBlockedForSource(sourcePageUrl, referrer)) {
       return { ok: false, bypass: true };
     }
     const cachedRequest = requestHeadersCache.get(url) || {};
@@ -2134,8 +2177,8 @@ function captureSafariUrlDirectly({
       sourceFilename,
       candidates: [redirectFilename, urlFilename],
     });
-    const metadata = isSafariDownloadAllowlisted(normalizeIntentUrl(url))
-      ? await resolveSafariDownloadMetadata(url, headers, referrer, { sourceFilename })
+    const metadata = isFrameDownload || isSafariDownloadAllowlisted(normalizeIntentUrl(url))
+      ? await resolveSafariDownloadMetadata(url, headers, referrer, { sourceFilename, isFrameDownload })
       : {};
     const taskInfo = {
       key: `${Date.now()}_${Math.random().toString(36).slice(2)}`,
@@ -2570,6 +2613,10 @@ chrome.webNavigation?.onCreatedNavigationTarget?.addListener?.((details) => {
 });
 
 chrome.webNavigation?.onBeforeNavigate?.addListener?.(async (details) => {
+  if (details.frameId > 0) {
+    await handleSafariFrameBridgeNavigation(details);
+    return;
+  }
   if (details.frameId !== 0 || typeof details.tabId !== 'number') return;
   const bridgedUrl = safariLocalBridgeTargetUrl(details.url);
   if (bridgedUrl) {
@@ -2649,6 +2696,9 @@ chrome.webNavigation?.onBeforeNavigate?.addListener?.(async (details) => {
 });
 
 chrome.webNavigation?.onErrorOccurred?.addListener?.((details) => {
+  if (details.frameId > 0) {
+    return handleSafariFrameBridgeNavigation(details);
+  }
   if (details.frameId !== 0 || typeof details.tabId !== 'number') return;
   cleanExpired(dnrNavigationCandidates);
   const candidate = dnrNavigationCandidates.get(details.tabId);
@@ -3167,11 +3217,61 @@ const requestHeaderExtraInfoSpec = ['requestHeaders'];
 const responseHeaderExtraInfoSpec = ['responseHeaders'];
 writeProbeLog('runtime detection', { runtime: 'safari', requestHeaderExtraInfoSpec, responseHeaderExtraInfoSpec, userAgent: typeof navigator !== 'undefined' ? navigator.userAgent : 'no navigator', hasDNR: Boolean(chrome.declarativeNetRequest), hasDNRDynamic: Boolean(chrome.declarativeNetRequest?.updateDynamicRules), hasWebRequestBlocking: false });
 
+async function captureSafariFrameBridge({ url, tabId, referrer = '', sourcePageUrl = '', windowId }) {
+  if (typeof tabId !== 'number' || tabId < 0 || !matchesSafariFrameDownloadRule(url)) {
+    return { ok: false, error: 'iframe-download-not-eligible' };
+  }
+  const navigationSource = getSafariNavigationSource(tabId, url);
+  const source = sourcePageUrl || navigationSource.sourcePageUrl || (await getTab(tabId))?.url || referrer;
+  const result = await captureSafariUrlDirectly({
+    url,
+    referrer: referrer || source,
+    sourcePageUrl: source,
+    sourceFilename: filenameFromSafariRedirectUrl(url),
+    sourceTabId: tabId,
+    tabId,
+    windowId: windowId ?? navigationSource.sourceWindowId,
+    captureSource: 'safari-local-dnr-frame',
+    captureReason: 'iframe-local-rule',
+    isFrameDownload: true,
+  });
+  writeProbeLog('local DNR iframe handoff completed', {
+    tabId,
+    ok: Boolean(result?.ok),
+    pending: Boolean(result?.pending),
+    error: result?.error || '',
+  });
+  return result;
+}
+
+async function handleSafariFrameBridgeNavigation({ tabId, url }) {
+  try {
+    await configReady;
+    if (!config.autoCapture) return;
+    // Confirm the GET-only DNR redirect. An original subframe navigation can
+    // also be a form POST, and webNavigation does not report its method.
+    const targetUrl = safariFrameBridgeTargetUrl(url);
+    if (targetUrl) await captureSafariFrameBridge({ url: targetUrl, tabId });
+  } catch {
+    // The loopback network listener and bridge document can also hand off.
+  }
+}
+
 async function handleSafariSendHeaders(details) {
     await configReady;
     if (!config.autoCapture || details.method === 'HEAD') return;
     const headers = {};
     for (const header of details.requestHeaders || []) headers[header.name.toLowerCase()] = header.value;
+    const frameTargetUrl = safariFrameBridgeTargetUrl(details.url);
+    if (frameTargetUrl) {
+      // A sandboxed iframe may never run the bridge content script. The
+      // authenticated loopback request itself confirms the DNR handoff.
+      if (details.method === 'GET') {
+        await captureSafariFrameBridge({ url: frameTargetUrl, tabId: details.tabId, referrer: headers.referer })
+          .catch(() => {});
+      }
+      return;
+    }
     const bridgeTargetUrl = safariLocalBridgeRequestTargetUrl(details.url);
     if (bridgeTargetUrl && details.type === 'other' && typeof details.tabId === 'number') {
       cleanExpired(dnrNavigationCandidates);
@@ -3497,11 +3597,58 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           ),
         });
         break;
+      case 'CAPTURE_SAFARI_IFRAME_NAVIGATION': {
+        const url = String(msg.url || '');
+        const tabId = sender?.tab?.id;
+        const sourcePageUrl = String(sender?.url || sender?.tab?.url || '');
+        if (!config.autoCapture || !/^https?:\/\//i.test(sourcePageUrl) ||
+            !matchesSafariFrameDownloadRule(url) || !safariLocalBridgeUrl) {
+          sendResponse({ ok: false, error: 'iframe-download-not-eligible' });
+          break;
+        }
+        // Only submit when Safari has an installed redirect for this URL.
+        const rules = await chrome.declarativeNetRequest.getSessionRules();
+        const frameRedirect = `${safariLocalBridgeUrl}/?iframe=1&url=\\1#\\1`;
+        if (!rules.some(({ action, condition }) => action.redirect?.regexSubstitution === frameRedirect &&
+            condition.resourceTypes?.includes('sub_frame') && new RegExp(condition.regexFilter).test(url))) {
+          sendResponse({ ok: false, error: 'iframe-redirect-not-installed' });
+          break;
+        }
+        sendResponse(await captureSafariFrameBridge({
+          url,
+          tabId,
+          sourcePageUrl,
+          referrer: new URL(sourcePageUrl).origin + '/',
+          windowId: sender?.tab?.windowId,
+        }));
+        break;
+      }
       case 'CAPTURE_LOCAL_DNR_BRIDGE': {
         const tabId = sender?.tab?.id;
         const openerTabId = sender?.tab?.openerTabId;
         const url = String(msg.url || '');
         const senderUrl = String(sender?.url || sender?.tab?.url || '');
+        const frameTargetUrl = safariFrameBridgeTargetUrl(senderUrl);
+        if (frameTargetUrl) {
+          if (frameTargetUrl !== url) {
+            sendResponse({ ok: false, error: 'invalid-dnr-document-context' });
+            break;
+          }
+          const result = await captureSafariFrameBridge({
+            url,
+            tabId,
+            referrer: msg.referrer,
+            sourcePageUrl: sender?.tab?.url,
+            windowId: sender?.tab?.windowId,
+          });
+          const bypass = !result?.ok && await installSafariDnrBypassRule(tabId, url);
+          sendResponse({ ...result, bridgeHandled: Boolean(result?.ok), bypass, resumeUrl: bypass ? url : '' });
+          break;
+        }
+        if (sender?.frameId > 0) {
+          sendResponse({ ok: false, error: 'invalid-dnr-document-context' });
+          break;
+        }
         cleanExpired(dnrNavigationCandidates);
         const candidate = typeof tabId === 'number' ? dnrNavigationCandidates.get(tabId) : null;
         if (!isValidSafariLocalBridgeMessageContext(senderUrl, url, candidate)) {

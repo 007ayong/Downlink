@@ -64,6 +64,7 @@ function loadContentScript({
   runtimeUrl = 'chrome-extension://test/',
   initialLocation = 'https://page.example/current',
   referrer = '',
+  isSubframe = false,
   title = '',
   mediaSessionTitle = '',
   querySelector = () => null,
@@ -155,7 +156,7 @@ function loadContentScript({
       },
     },
   };
-  context.window.top = context.window;
+  context.window.top = isSubframe ? {} : context.window;
 
   Object.defineProperty(context, 'location', {
     get() {
@@ -216,6 +217,7 @@ function loadContentScript({
   }
 
   return {
+    observeMutations(records) { mutationListener(records); },
     removeInlineScript(textContent) {
       mutationListener([{ addedNodes: [], removedNodes: [{ nodeName: 'SCRIPT', textContent }] }]);
     },
@@ -262,6 +264,50 @@ test('Safari local DNR bridge carries the original target to background before g
     referrer: 'https://page.example/current',
   }]);
   assert.equal(runtime.historyBackCount, 1);
+});
+
+test('Safari forwards matching iframe sources from the parent page before any bridge document loads', async () => {
+  const messages = [];
+  const runtime = loadContentScript({
+    runtimeUrl: 'safari-web-extension://test/',
+    localConfig: { effectiveSafariFrameDownloadRules: 'files.example/download/' },
+    sendMessage: async (message) => {
+      messages.push(message);
+      return { ok: true };
+    },
+  });
+  await flushAsyncHandlers();
+
+  const target = 'https://files.example/download/file?sig=a%2Fb&part=2';
+  const frame = (src) => ({ localName: 'iframe', getAttribute: () => src });
+  const overwritten = frame(target);
+  runtime.observeMutations([
+    { type: 'attributes', target: overwritten, oldValue: null },
+    { type: 'attributes', target: overwritten, oldValue: 'https://files.example/download/stale' },
+    { type: 'attributes', target: frame('about:blank'), oldValue: target },
+    { type: 'childList', addedNodes: [frame(target), frame('https://files.example/preview/file')] },
+  ]);
+  await flushAsyncHandlers();
+
+  assert.deepEqual(JSON.parse(JSON.stringify(actionableMessages(messages))), [{
+    type: 'CAPTURE_SAFARI_IFRAME_NAVIGATION',
+    url: target,
+  }]);
+});
+
+test('Safari iframe bridge failure leaves the parent page history alone', async () => {
+  const runtime = loadContentScript({
+    runtimeUrl: 'safari-web-extension://test/',
+    initialLocation: 'http://127.0.0.1:49152/downlink-dnr/123e4567-e89b-12d3-a456-426614174000/#https://files.example/get',
+    isSubframe: true,
+    sendMessage: async () => ({ ok: false }),
+  });
+
+  await flushAsyncHandlers();
+
+  assert.equal(runtime.locationHref, 'about:blank');
+  assert.equal(runtime.historyBackCount, 0);
+  assert.equal(runtime.windowCloseCount, 0);
 });
 
 test('Safari local DNR bridge resumes the original URL when background requests a bypass', async () => {

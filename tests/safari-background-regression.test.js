@@ -116,7 +116,7 @@ test('Safari sends local downloader HTTP requests through the native loopback br
   assert.match(handler, /"127\.0\.0\.1", "localhost", "::1"/);
 });
 
-function loadSafariRedirectPatternBuilder() {
+function loadSafariRedirectPatternBuilder(localRules) {
   const source = readSafariBackground();
   const functionSource = source.slice(
     source.indexOf('let appSafariRules;'),
@@ -126,7 +126,12 @@ function loadSafariRedirectPatternBuilder() {
     ConfigDefaults: require('../lib/config-defaults.js'),
     ArchiveVolumes: require('../lib/archive-volumes.js'),
   };
-  vm.runInNewContext(`${functionSource}; this.buildPatterns = buildSafariDownloadRedirectPatterns;`, context);
+  vm.runInNewContext(
+    `${functionSource}; this.buildPatterns = buildSafariDownloadRedirectPatterns;
+     this.setLocalRules = (rules) => { appSafariRules = rules; };`,
+    context
+  );
+  context.setLocalRules(localRules);
   return context.buildPatterns;
 }
 
@@ -459,11 +464,50 @@ test('Safari can remove all extension rules while keeping URL allowlist rules', 
   assert.equal(allowlist.test('https://cdn.example.com/File'), true);
 });
 
+test('Safari download rules support optional paths and label-bounded CDN subdomains', () => {
+  const { buildSafariDownloadAllowlistPatterns } = require('../lib/config-defaults.js');
+  const matches = (rule, url) => buildSafariDownloadAllowlistPatterns(rule).some((pattern) => new RegExp(pattern).exec(url)?.[1] === url);
+
+  assert.ok(matches('cdn.example.com', 'https://cdn.example.com/'));
+  assert.ok(matches('cdn.example.com', 'https://cdn.example.com/package?sig=a%2Fb'));
+  assert.equal(matches('cdn.example.com', 'https://a.cdn.example.com/package'), false);
+  assert.ok(matches('*.cdn.example.com', 'https://a.b.cdn.example.com/package?sig=a%2Fb'));
+  assert.equal(matches('*.cdn.example.com', 'https://cdn.example.com/package'), false);
+  assert.equal(matches('*.cdn.example.com', 'https://cdn.example.com.attacker.test/package'), false);
+  assert.equal(matches('*.cdn.example.com', 'https://fakecdn.example.com/package'), false);
+  assert.ok(matches('https://*.cdn.example.com/download/', 'https://a.cdn.example.com/download/file'));
+  assert.equal(matches('https://*.cdn.example.com/download/', 'http://a.cdn.example.com/download/file'), false);
+  assert.equal(matches('*.cdn.example.com/download/', 'https://a.cdn.example.com/preview/file'), false);
+  assert.ok(matches('*.cdn.example.com/download/*/file.zip', 'https://a.cdn.example.com/download/id/file.zip'));
+  assert.equal(matches('*.cdn.example.com/download/*/file.zip', 'https://a.cdn.example.com/download/id/extra/file.zip'), false);
+  assert.equal(matches('127.0.0.1', 'http://127.0.0.1/downlink-dnr/token/'), false);
+});
+
+test('only opted-in local download rules apply to iframe GET requests', () => {
+  const buildPatterns = loadSafariRedirectPatternBuilder({
+    localRules: 'local.example.com/download/',
+    frameRules: ['*.frames.example.com'],
+    rules: ['online.example.com/download/'],
+  });
+  const patterns = buildPatterns({ captureExtensions: 'zip' });
+  const framePatterns = patterns.filter(({ resourceTypes }) => resourceTypes?.includes('sub_frame'));
+  assert.equal(framePatterns.length, 1);
+  const [rule] = framePatterns;
+  assert.deepEqual(Array.from(rule.resourceTypes), ['sub_frame']);
+  assert.deepEqual(Array.from(rule.requestMethods), ['get']);
+  const url = 'https://node.frames.example.com/download/file?sig=a%2Fb%3D';
+  const pattern = new RegExp(rule.regexFilter);
+  assert.equal(pattern.exec(url)?.[1], url);
+  assert.equal(pattern.test('https://frames.example.com/view/file'), false);
+  assert.equal(pattern.test('https://local.example.com/download/file'), false);
+  assert.equal(pattern.test('https://online.example.com/download/file'), false);
+});
+
 test('Safari DNR allowlist matches opaque redirect targets and preserves the signed URL', () => {
   const buildPatterns = loadSafariRedirectPatternBuilder();
   const rules = buildPatterns({
     captureExtensions: 'zip',
-    safariDownloadAllowlist: 'cdn.example.com/File, files.example.com/releases/?action=download, download.winapps.cc/download/, ignored.example',
+    safariDownloadAllowlist: 'cdn.example.com/File, files.example.com/releases/?action=download, download.winapps.cc/download/, ignored*.example',
   });
   const capture = (url) => rules
     .map(({ regexFilter, isUrlFilterCaseSensitive }) =>
@@ -683,6 +727,82 @@ test('Safari carries other-resource targets in the authenticated HTTP bridge req
   assert.match(handler, /details\.type === 'other'/);
   assert.match(handler, /captureSource: 'safari-local-dnr-other'/);
   assert.match(handler, /openPendingSurface: true/);
+});
+
+test('Safari hands off an iframe bridge request without a content-script message', async () => {
+  const source = readSafariBackground();
+  const bridge = 'http://127.0.0.1:17651/downlink-dnr/123e4567-e89b-12d3-a456-426614174000';
+  const url = 'https://files.example/fetch?token=a%2Fb&part=2';
+  const captures = [];
+  const context = {
+    URL,
+    configReady: Promise.resolve(),
+    config: { autoCapture: true },
+    safariLocalBridgeUrl: bridge,
+    matchesSafariFrameDownloadRule: (value) => value === url,
+    getSafariNavigationSource: () => ({ sourcePageUrl: 'https://page.example/share', sourceWindowId: 4 }),
+    filenameFromSafariRedirectUrl: () => '',
+    captureSafariUrlDirectly: async (task) => {
+      captures.push(task);
+      return { ok: true };
+    },
+    writeProbeLog: () => {},
+    mediaManager: { getActivePreviewRequestInfo: () => null },
+    getDownloadClickIntent: () => null,
+    isMediaSniffingEnabled: () => false,
+    requestHeadersCache: new Map(),
+    cleanExpired: () => {},
+  };
+  const bridgeHelpers = source.slice(source.indexOf('function isValidSafariLocalBridgeUrl'), source.indexOf('function isValidSafariLocalBridgeMessageContext'));
+  const handler = source.slice(source.indexOf('async function captureSafariFrameBridge'), source.indexOf('try {\n  chrome.webRequest.onSendHeaders.addListener'));
+  vm.runInNewContext(bridgeHelpers + handler, context);
+
+  const request = { method: 'GET', tabId: 7, type: 'sub_frame', url: `${bridge}/?iframe=1&url=${url}` };
+  await context.handleSafariSendHeaders(request);
+  assert.equal(captures.length, 1);
+  assert.equal(captures[0].url, url);
+  assert.equal(captures[0].referrer, 'https://page.example/share');
+  assert.equal(captures[0].sourceTabId, 7);
+  assert.equal(captures[0].isFrameDownload, true);
+  assert.equal(context.safariFrameBridgeTargetUrl(request.url.replace(':17651', ':17652')), '');
+  assert.equal(context.safariLocalBridgeRequestTargetUrl(request.url), '');
+});
+
+test('Safari hands off iframe navigation and error events only for a confirmed loopback redirect', async () => {
+  const source = readSafariBackground();
+  const captureCalls = [];
+  const bridge = 'http://127.0.0.1:17651/downlink-dnr/123e4567-e89b-12d3-a456-426614174000';
+  const url = 'https://files.example/fetch?sig=a%2Fb&part=2';
+  let beforeNavigate;
+  let navigationError;
+  const context = {
+    URL,
+    configReady: Promise.resolve(),
+    config: { autoCapture: true },
+    safariLocalBridgeUrl: bridge,
+    captureSafariFrameBridge: async (value) => captureCalls.push(value),
+    chrome: { webNavigation: {
+      onBeforeNavigate: { addListener: (listener) => { beforeNavigate = listener; } },
+      onErrorOccurred: { addListener: (listener) => { navigationError = listener; } },
+    } },
+  };
+  const helpers = source.slice(source.indexOf('function isValidSafariLocalBridgeUrl'), source.indexOf('function isValidSafariLocalBridgeMessageContext'));
+  const navigationHelper = source.slice(source.indexOf('async function handleSafariFrameBridgeNavigation'), source.indexOf('async function handleSafariSendHeaders'));
+  const listeners = source.slice(source.indexOf('chrome.webNavigation?.onBeforeNavigate'), source.indexOf('chrome.storage.onChanged.addListener'));
+  vm.runInNewContext(helpers + navigationHelper + listeners, context);
+
+  const original = { tabId: 7, frameId: 2, url };
+  await beforeNavigate(original);
+  assert.equal(captureCalls.length, 0);
+  const redirected = { ...original, url: `${bridge}/?iframe=1&url=${url}` };
+  await beforeNavigate(redirected);
+  await navigationError(redirected);
+  assert.equal(captureCalls.length, 2);
+  assert.equal(captureCalls[0].url, url);
+  assert.equal(captureCalls[1].tabId, 7);
+  context.config.autoCapture = false;
+  await beforeNavigate(redirected);
+  assert.equal(captureCalls.length, 2);
 });
 
 test('Safari native bridge accepts target-bearing query requests', () => {
@@ -1124,6 +1244,13 @@ test('Safari host cleans pasted URLs in local rule add and edit fields before sa
   assert.equal(context.cleanPastedLocalRule('http://EXAMPLE.com:8080/get?key=temporary'), 'example.com:8080/get');
   assert.equal(context.cleanPastedLocalRule('https:///example.com/file/'), '');
   assert.equal(context.cleanPastedLocalRule('example.com/file/?token=temporary'), null);
+  assert.equal(context.cleanPastedLocalRule('iframe:https://example.com/download?id=temporary'), 'iframe:example.com/download');
+  assert.equal(context.isValidLocalRule('iframe:example.com'), true);
+  assert.equal(context.isValidLocalRule('iframe:*.cdn.example.com'), true);
+  assert.equal(context.isValidLocalRule('cdn*.example.com'), false);
+  assert.equal(context.isValidLocalRule('*.127.0.0.1'), false);
+  assert.equal(context.cleanPastedLocalRule('https://cdn.example.com/'), 'cdn.example.com');
+  assert.equal(context.cleanPastedLocalRule('iframe:https://*.cdn.example.com'), null);
   const { buildSafariDownloadAllowlistPatterns } = require('../lib/config-defaults.js');
   const matches = (rule, url) => buildSafariDownloadAllowlistPatterns(rule).some((pattern) => new RegExp(pattern).test(url));
   const slashRule = context.cleanPastedLocalRule('https://example.com/file/?ticket=test');
@@ -1167,15 +1294,35 @@ test('Safari host cleans pasted URLs in local rule add and edit fields before sa
   assert.equal(status.textContent, '');
 });
 
+test('the online Weiyun rule spans regional download nodes and stays scoped to iframe paths', () => {
+  const feed = require('../safari-rules.json');
+  const build = loadSafariRedirectPatternBuilder({
+    rules: feed.rules,
+    remoteFrameRules: feed.iframeRules,
+    frameRules: feed.iframeRules,
+  });
+  const rules = build({ captureExtensions: '!' });
+  const [frameRule, duplicate] = rules.filter(({ resourceTypes }) => resourceTypes?.includes('sub_frame'));
+  assert.ok(frameRule);
+  assert.equal(duplicate, undefined);
+  const matches = (rule, url) => new RegExp(rule.regexFilter).test(url);
+  for (const host of ['gzi-download', 'njc-download', 'cqc-download']) {
+    const url = `https://${host}.weiyun.com/ftn_handler/token/file.iso`;
+    assert.ok(matches(frameRule, url));
+    assert.equal(rules.some((rule) => rule !== frameRule && matches(rule, url)), false);
+  }
+  assert.equal(matches(frameRule, 'https://share.weiyun.com/view/file'), false);
+});
+
 test('repository Safari rule feed preserves bundled defaults and shares the app auto-sync URL', () => {
   const feed = require('../safari-rules.json');
   const defaults = require('../lib/config-defaults.js');
   const source = fs.readFileSync(safariViewControllerPath, 'utf8');
   assert.equal(feed.schemaVersion, 1);
-  assert.deepEqual(Object.keys(feed).sort(), ['rules', 'schemaVersion']);
+  assert.deepEqual(Object.keys(feed).sort(), ['iframeRules', 'rules', 'schemaVersion']);
   assert.doesNotMatch(source, /feed\.version/);
   assert.match(source, /data == feedData/);
-  assert.ok(feed.rules.length <= 32);
+  assert.ok(feed.rules.length + feed.iframeRules.length <= 32);
   assert.deepEqual(feed.rules, defaults.DEFAULT_SAFARI_DOWNLOAD_ALLOWLIST.split(', '));
   assert.equal(defaults.buildSafariDownloadAllowlistPatterns(feed.rules.join(', ')).length, feed.rules.length);
   assert.ok(source.includes('https://raw.githubusercontent.com/007ayong/Downlink/master/safari-rules.json'));

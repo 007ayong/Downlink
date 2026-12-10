@@ -90,9 +90,9 @@
       const raw = entry.trim();
       const exact = raw.startsWith('=');
       const rule = exact ? raw.slice(1) : raw;
-      const parts = /^(?:(https?):\/\/)?([^\s/?#@\\*]+)(\/[^\s?#\\]+)(?:\?([^\s&=#*]+=[^\s&#*]*))?$/i.exec(rule);
+      const parts = /^(?:(https?):\/\/)?(\*\.)?([^\s/?#@\\*]+)(\/[^\s?#\\]*)?(?:\?([^\s&=#*]+=[^\s&#*]*))?$/i.exec(rule);
       if (!parts) continue;
-      const [, protocol, host, path, parameter] = parts;
+      const [, protocol, subdomains, host, path = '/', parameter] = parts;
       if (!exact && path.split('/').some((segment) => segment.includes('*') && segment !== '*')) continue;
       const scheme = protocol?.toLowerCase() || 'https';
       let url;
@@ -101,15 +101,17 @@
       } catch {
         continue;
       }
-      if (url.pathname === '/' || (url.hostname === '127.0.0.1' && url.pathname.startsWith('/downlink-dnr/'))) continue;
+      if (subdomains && (!/^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(url.hostname) || /^\d+(?:\.\d+){3}$/.test(url.hostname))) continue;
       const prefix = !exact && url.pathname.endsWith('/');
+      if (url.hostname === '127.0.0.1' && ((prefix && url.pathname === '/') || url.pathname.startsWith('/downlink-dnr/'))) continue;
+      const hostPattern = (subdomains ? '[a-z0-9.-]+\\.' : '') + escape(url.host);
       const rulePath = prefix ? url.pathname.slice(0, -1) : url.pathname;
       const segments = rulePath.split('/').map((segment) => !exact && segment === '*' ? '[^/?#]+' : escape(segment));
-      const pathPattern = segments.join('/') + (prefix ? '(?:/[^?#]*)?' : '');
+      const pathPattern = prefix && !rulePath ? '/[^?#]*' : segments.join('/') + (prefix ? '(?:/[^?#]*)?' : '');
       const queryPattern = parameter
         ? `\\?(?:[^#]*&)?${escape(parameter)}(?:&[^#]*)?`
         : '(?:[?][^#]*)?';
-      patterns.add(`^(${protocol ? scheme : 'https?'}://${escape(url.host)}${pathPattern}${queryPattern})$`);
+      patterns.add(`^(${protocol ? scheme : 'https?'}://${hostPattern}${pathPattern}${queryPattern})$`);
     }
     return [...patterns];
   }

@@ -81,29 +81,31 @@ function ruleIconButton(icon, label, action) {
     return button;
 }
 
-function normalizeLocalRule(value) {
-    const rule = value.trim();
-    const host = /^(?:https?:\/\/)?[a-z0-9.-]+(?::[0-9]+)?(?=\/?$)/i.exec(rule);
-    return host ? host[0] + '/*/' : rule;
-}
-
 function isValidLocalRule(query) {
-    const exact = query.startsWith('=');
-    const rule = exact ? query.slice(1) : query;
-    return new TextEncoder().encode(query).length <= 512
-        && /^(?:https?:\/\/)?[a-z0-9.-]+(?::[0-9]+)?\/[^\s?#,\\]+(?:\?[^\s&=#*,]+=[^\s&#*,]*)?$/i.test(rule)
-        && (exact || rule.split('?')[0].split('/').every((part) => !part.includes('*') || part === '*'));
+    const pattern = query.startsWith('iframe:') ? query.slice('iframe:'.length) : query;
+    const exact = pattern.startsWith('=');
+    const rule = exact ? pattern.slice(1) : pattern;
+    const parts = /^(?:https?:\/\/)?(\*\.)?([a-z0-9.-]+)(?::[0-9]+)?(\/[^\s?#,\\]*)?(?:\?[^\s&=#*,]+=[^\s&#*,]*)?$/i.exec(rule);
+    if (!parts || new TextEncoder().encode(query).length > 512) return false;
+    const [, subdomains, host, path = '/'] = parts;
+    if (subdomains && (!/^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i.test(host) || /^\d+(?:\.\d+){3}$/.test(host))) return false;
+    if (host === '127.0.0.1' && ((!exact && path === '/') || path.startsWith('/downlink-dnr/'))) return false;
+    return exact || path.split('/').every((part) => !part.includes('*') || part === '*');
 }
 
 function cleanPastedLocalRule(text) {
-    const raw = text.trim();
+    const input = text.trim();
+    const prefix = input.startsWith('iframe:') ? 'iframe:' : '';
+    const raw = input.slice(prefix.length);
     if (!/^https?:\/\//i.test(raw)) return null;
+    if (/^https?:\/\/\*\./i.test(raw) && isValidLocalRule(input)) return null;
     if (!/^https?:\/\/[^/?#]/i.test(raw) || /[\s\\]/.test(raw)) return '';
     try {
         const url = new URL(raw);
-        if (url.username || url.password || url.pathname === '/') return '';
+        if (url.username || url.password) return '';
+        if (url.pathname === '/') return !url.search && !url.hash && isValidLocalRule(prefix + url.host) ? prefix + url.host : '';
         const exact = url.pathname.endsWith('/') || url.pathname.includes('*');
-        const rule = (exact ? '=' : '') + url.host + url.pathname;
+        const rule = prefix + (exact ? '=' : '') + url.host + url.pathname;
         return isValidLocalRule(rule) ? rule : '';
     } catch {
         return '';
@@ -138,7 +140,7 @@ function editLocalRule(row, rule) {
         ruleSearch.focus();
     };
     const confirm = () => {
-        const value = normalizeLocalRule(input.value);
+        const value = input.value.trim();
         if (!isValidLocalRule(value) || (value !== rule && draftRules.includes(value))) {
             input.focus();
             return;
@@ -149,7 +151,7 @@ function editLocalRule(row, rule) {
     };
     const accept = ruleIconButton('confirm', '确认修改', confirm);
     const validate = () => {
-        const value = normalizeLocalRule(input.value);
+        const value = input.value.trim();
         accept.disabled = !isValidLocalRule(value) || (value !== rule && draftRules.includes(value));
     };
     input.addEventListener('input', validate);
@@ -233,7 +235,7 @@ ruleSearch.addEventListener('input', () => {
 });
 document.querySelector('#rule-search-form').addEventListener('submit', (event) => {
     event.preventDefault();
-    const rule = normalizeLocalRule(ruleSearch.value);
+    const rule = ruleSearch.value.trim();
     let error = '';
     if (!isValidLocalRule(rule)) {
         error = '请输入域名或域名与路径，例如 example.com/download/（最多 512 字节）。';
