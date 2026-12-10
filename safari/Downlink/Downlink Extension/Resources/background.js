@@ -2905,6 +2905,32 @@ const {
   testFluxdownConnection,
 } = downloaderClients;
 
+async function getSafariFluxdownBilibiliSourceOrigin(video, audio) {
+  if (!Number.isInteger(video?.tabId) || video.tabId < 0 || video.tabId !== audio?.tabId) return '';
+  const parse = (address) => {
+    try {
+      const url = new URL(address);
+      return url.protocol === 'https:' && !url.username && !url.password ? url : null;
+    } catch { return null; }
+  };
+  const cdn = (address) => {
+    const host = parse(address)?.hostname || '';
+    return ['bilivideo.com', 'bilivideo.cn'].some((domain) => host === domain || host.endsWith('.' + domain));
+  };
+  if (!cdn(video.resourceUrl) || !cdn(audio.resourceUrl)) return '';
+  const tab = await callChromeApi(chrome.tabs.get.bind(chrome.tabs), video.tabId).catch(() => null);
+  const page = parse(tab?.url);
+  if (!page || !['www.bilibili.com', 'bilibili.com', 'm.bilibili.com'].includes(page.hostname)) return '';
+  if (!/^\/(?:video|bangumi\/play|cheese\/play)\//.test(page.pathname)) return '';
+  // Do not reuse tracks from a previous page when Safari did record the page.
+  for (const track of [video, audio]) {
+    const recorded = parse(track.pageUrl);
+    if (recorded && ['www.bilibili.com', 'bilibili.com', 'm.bilibili.com'].includes(recorded.hostname)
+      && (recorded.origin !== page.origin || recorded.pathname !== page.pathname)) return '';
+  }
+  return page.origin + '/';
+}
+
 async function hydrateSafariTaskRequestContext(taskInfo = {}) {
   if (config.downloaderType === 'fluxdown' && !taskInfo.audioTrack && shared.getYouTubePage(taskInfo.url)) {
     return taskInfo;
@@ -3889,8 +3915,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             sendResponse({ ok: false, error: t('rayburstMergeSelectionHint', undefined, '请选择一条视频和一条音频') });
             break;
           }
-          const audioTrack = await hydrateSafariTaskRequestContext(mediaResourceToRayburstTrack(audio, 'audio'));
-          sendResponse(await sendTask({ ...mediaResourceToRayburstTrack(video, 'video'), filename, audioTrack }));
+          const sourceOrigin = await getSafariFluxdownBilibiliSourceOrigin(video, audio);
+          const asTrack = (media, type) => {
+            const track = mediaResourceToRayburstTrack(media, type);
+            return sourceOrigin ? { ...track, downloadPage: sourceOrigin } : track;
+          };
+          const audioTrack = await hydrateSafariTaskRequestContext(asTrack(audio, 'audio'));
+          sendResponse(await sendTask({ ...asTrack(video, 'video'), filename, audioTrack }));
           break;
         }
         const hydratedTracks = await Promise.all(tracks.map(({ media, type }) =>

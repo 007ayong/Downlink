@@ -1010,6 +1010,15 @@
             const credential = name === 'cookie' || name === 'authorization' || name.startsWith('x-');
             if (audioHeaders[name] !== value || (!sameOrigin && credential)) delete requestHeaders[name];
           }
+          // Per-track referrers can differ on Safari. A shared source page
+          // supplies a common origin without forwarding its path or query.
+          if (!requestHeaders.referer) {
+            const videoPage = rayburstHttpUrl(taskInfo.downloadPage);
+            const audioPage = rayburstHttpUrl(audioTrack.downloadPage);
+            if (videoPage && videoPage === audioPage) {
+              requestHeaders.referer = new URL(videoPage).origin + '/';
+            }
+          }
         }
         const { cookie, referer, ...headers } = requestHeaders;
         let filename = taskInfo.filename?.split(/[\\/]/).pop();

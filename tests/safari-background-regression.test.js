@@ -208,6 +208,27 @@ test('Safari media tasks preserve stream metadata for Rayburst', () => {
   assert.match(sendWrapper, /sendTaskToDownloader\(hydratedTaskInfo, extraOpts, providerContext\)/);
 });
 
+test('Safari FluxDown can recover the verified Bilibili source without sending the page path or query', async () => {
+  const source = readSafariBackground();
+  const helper = source.slice(
+    source.indexOf('async function getSafariFluxdownBilibiliSourceOrigin'),
+    source.indexOf('async function hydrateSafariTaskRequestContext')
+  );
+  let tabUrl = 'https://www.bilibili.com/video/BVtest/?token=private';
+  const chrome = { tabs: { get: async () => ({ url: tabUrl }) } };
+  const getSource = vm.runInNewContext(helper + '\ngetSafariFluxdownBilibiliSourceOrigin', {
+    URL, chrome, callChromeApi: (method, ...args) => method(...args),
+  });
+  const video = { tabId: 2, resourceUrl: 'https://video.bilivideo.com/video.m4s' };
+  const audio = { tabId: 2, resourceUrl: 'https://audio.bilivideo.cn/audio.m4s' };
+  assert.equal(await getSource(video, audio), 'https://www.bilibili.com/');
+  assert.equal(await getSource(video, { ...audio, tabId: 3 }), '');
+  assert.equal(await getSource(video, { ...audio, resourceUrl: 'https://bilivideo.cn.example/audio.m4s' }), '');
+  assert.equal(await getSource(video, { ...audio, pageUrl: 'https://www.bilibili.com/video/BVold/' }), '');
+  tabUrl = 'https://example.com/video/BVtest/';
+  assert.equal(await getSource(video, audio), '');
+});
+
 test('Safari packages the complete Rayburst collection merge workflow', () => {
   const background = readSafariBackground();
   const popupApp = fs.readFileSync(safariPopupAppPath, 'utf8');

@@ -7878,6 +7878,55 @@ test('FluxDown submits a valid video and audio pair in one takeover request', as
   }
 });
 
+test('FluxDown merge uses only the shared source origin when per-track referrers differ', async () => {
+  const requests = [];
+  const background = loadBackgroundRuntime({ downloaderType: 'fluxdown' }, {
+    fetch: async (_url, options) => {
+      requests.push(JSON.parse(options.body));
+      return Response.json({ success: true });
+    },
+  });
+  const { mediaManager } = background.__backgroundTestHooks;
+  const pageUrl = 'https://media.example/watch?private=example';
+  const video = {
+    id: 'safari-video', kind: 'video', tabId: 1, pageUrl,
+    resourceUrl: 'https://video-cdn.example/video.m4s',
+    headers: { referer: 'https://media.example/', cookie: 'video=private', 'user-agent': 'Safari fixture' },
+  };
+  const audio = {
+    id: 'safari-audio', kind: 'audio', tabId: 1, pageUrl,
+    resourceUrl: 'https://audio-cdn.example/audio.m4s',
+    headers: { referer: pageUrl, cookie: 'audio=private', 'user-agent': 'Safari fixture' },
+  };
+  for (const track of [video, audio]) mediaManager.upsertMediaResource(track);
+  const merge = (id) => invokeBackgroundMessage(background, {
+    type: 'ADD_FLUXDOWN_MEDIA_MERGE', ids: [video.id, id],
+  });
+  assert.equal((await merge(audio.id)).ok, true);
+  assert.equal(requests.at(-1).referrer, 'https://media.example/');
+  assert.equal(requests.at(-1).cookies, undefined);
+  assert.deepEqual(requests.at(-1).headers, { 'user-agent': 'Safari fixture' });
+
+  mediaManager.upsertMediaResource({
+    ...audio, id: 'different-page',
+    pageUrl: 'https://another.example/watch', resourceUrl: 'https://audio-cdn.example/other.m4s',
+  });
+  assert.equal((await merge('different-page')).ok, true);
+  assert.equal(requests.at(-1).referrer, undefined);
+  assert.equal(requests.at(-1).cookies, undefined);
+
+  for (const track of [video, audio]) {
+    assert.equal((await invokeBackgroundMessage(background, {
+      type: 'ADD_MEDIA_TASK', id: track.id,
+    })).ok, true);
+    assert.equal(requests.at(-1).url, track.resourceUrl);
+    assert.equal(requests.at(-1).audioUrl, undefined);
+    assert.equal(requests.at(-1).referrer, track.headers.referer);
+    assert.equal(requests.at(-1).cookies, track.headers.cookie);
+    assert.deepEqual(requests.at(-1).headers, { 'user-agent': 'Safari fixture' });
+  }
+});
+
 test('FluxDown leaves form downloads in the browser and replays only the final GET after a redirect', async () => {
   const requests = [];
   const background = loadBackgroundRuntime({
