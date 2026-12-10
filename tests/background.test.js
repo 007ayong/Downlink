@@ -291,6 +291,7 @@ function createChromeStub(storedConfig = {}) {
 
 function loadBackgroundRuntime(storedConfig = {}, options = {}) {
   const chrome = createChromeStub(storedConfig);
+  if (options.cookies) chrome.cookies = options.cookies;
   if (options.storage) Object.assign(chrome.storage, options.storage);
   const context = {
     console: options.console || console,
@@ -311,6 +312,7 @@ function loadBackgroundRuntime(storedConfig = {}, options = {}) {
       throw new Error('unexpected fetch in background test');
     }),
     WebSocket: options.WebSocket,
+    navigator: options.navigator,
     atob(value) {
       return Buffer.from(value, 'base64').toString('binary');
     },
@@ -5331,13 +5333,23 @@ test('Gopeed sends a YouTube page through extension resolution before creating t
   assert.deepEqual(requests.map(({ path }) => path), ['/api/v1/extensions']);
 });
 
-test('FluxDown receives the YouTube page URL and a sanitized filename through its takeover endpoint', async () => {
+test('FluxDown receives the YouTube page URL and browser request context through its takeover endpoint', async () => {
   const requests = [];
+  const cookieQueries = [];
+  let cookiesAvailable = true;
   const background = loadBackgroundRuntime({
     downloaderType: 'fluxdown',
     fluxdownToken: 'test-token',
     mediaSniffingBlacklist: '*',
   }, {
+    navigator: { userAgent: 'Test Browser' },
+    cookies: {
+      getAllCookieStores: async () => [{ id: 'container', tabIds: [12] }],
+      getAll: async (details) => {
+        cookieQueries.push({ ...details });
+        return cookiesAvailable ? [{ name: 'session', value: 'example' }] : [];
+      },
+    },
     fetch: async (url, { method, headers, body }) => {
       requests.push({ url, method, headers: { ...headers }, body: JSON.parse(body) });
       return { ok: true, json: async () => ({ success: true, message: 'download accepted' }) };
@@ -5345,15 +5357,17 @@ test('FluxDown receives the YouTube page URL and a sanitized filename through it
   });
   const message = {
     type: 'ADD_URL',
-    url: 'https://www.youtube.com/shorts/example#fragment',
+    url: 'https://www.youtube.com/watch?v=p5bC9gIP3hQ#fragment',
     youTubePage: true,
     downloaderType: 'fluxdown',
-    filename: 'Short: a title',
-    headers: { Cookie: 'private=1' },
+    sourceTabId: 12,
+    filename: '全球怎么同时陷入国债危机了？',
+    headers: { Cookie: 'ignore=1', 'Accept-Language': 'zh-CN', Host: 'ignored.example' },
   };
   const result = await invokeBackgroundMessage(background, message);
   assert.equal(result.ok, true);
   assert.equal(result.gid, undefined);
+  assert.deepEqual(cookieQueries, [{ url: 'https://www.youtube.com/watch?v=p5bC9gIP3hQ', storeId: 'container' }]);
   assert.deepEqual(requests, [{
     url: 'http://127.0.0.1:17800/download',
     method: 'POST',
@@ -5362,16 +5376,76 @@ test('FluxDown receives the YouTube page URL and a sanitized filename through it
       'X-FluxDown-Client': 'downlink',
       'X-FluxDown-Token': 'test-token',
     },
-    body: { url: 'https://www.youtube.com/shorts/example', filename: 'Short a title' },
+    body: {
+      url: 'https://www.youtube.com/watch?v=p5bC9gIP3hQ',
+      referrer: 'https://www.youtube.com/watch?v=p5bC9gIP3hQ',
+      filename: '全球怎么同时陷入国债危机了？.mp4',
+      fileSize: -1,
+      cookies: 'session=example',
+      headers: { 'accept-language': 'zh-CN', 'user-agent': 'Test Browser' },
+    },
   }]);
   const rejected = await invokeBackgroundMessage(background, { ...message, downloaderType: 'gopeed' });
   assert.equal(rejected.ok, false);
   assert.equal(requests.length, 1);
   const withoutTitle = await invokeBackgroundMessage(background, { ...message, filename: '' });
   assert.equal(withoutTitle.ok, true);
-  assert.deepEqual(requests.at(-1).body, { url: 'https://www.youtube.com/shorts/example' });
+  assert.deepEqual(requests.at(-1).body, {
+    url: 'https://www.youtube.com/watch?v=p5bC9gIP3hQ',
+    referrer: 'https://www.youtube.com/watch?v=p5bC9gIP3hQ',
+    filename: '',
+    fileSize: 0,
+    cookies: 'session=example',
+    headers: { 'accept-language': 'zh-CN', 'user-agent': 'Test Browser' },
+  });
+  cookiesAvailable = false;
+  const cachedRequest = {
+    url: 'https://www.youtube.com/watch?v=p5bC9gIP3hQ',
+    method: 'GET',
+    tabId: 12,
+    requestHeaders: [{ name: 'Cookie', value: 'session=cached' }],
+  };
+  await invokeSendHeaders(background, cachedRequest);
+  assert.equal((await invokeBackgroundMessage(background, message)).ok, true);
+  assert.equal(requests.at(-1).body.cookies, 'session=cached');
+  await invokeSendHeaders(background, { ...cachedRequest, tabId: 13 });
+  assert.equal((await invokeBackgroundMessage(background, message)).ok, true);
+  assert.equal(requests.at(-1).body.cookies, undefined);
   const state = await invokeBackgroundMessage(background, { type: 'GET_STATE' });
   assert.deepEqual(Object.keys(state.tasks), []);
+});
+
+test('YouTube handoff keeps credentials out of requests to remote FluxDown', async () => {
+  let payload;
+  let readCookies = false;
+  const background = loadBackgroundRuntime({
+    downloaderType: 'fluxdown',
+    fluxdownUrl: 'https://fluxdown.example',
+  }, {
+    navigator: { userAgent: 'Test Browser' },
+    cookies: {
+      getAll: async () => {
+        readCookies = true;
+        return [];
+      },
+    },
+    fetch: async (_url, { body }) => {
+      payload = JSON.parse(body);
+      return { ok: true, json: async () => ({ success: true }) };
+    },
+  });
+  const url = 'https://www.youtube.com/watch?v=video';
+  const result = await invokeBackgroundMessage(background, {
+    type: 'ADD_URL',
+    url,
+    youTubePage: true,
+    headers: { Authorization: 'Bearer example', 'X-Session': 'example' },
+  });
+  assert.equal(result.ok, true);
+  assert.equal(readCookies, false);
+  assert.deepEqual(payload, {
+    url, referrer: url, filename: '', fileSize: 0, headers: { 'user-agent': 'Test Browser' },
+  });
 });
 
 test('Gopeed manual URL send forwards method body and labels', async () => {
@@ -7591,6 +7665,50 @@ test('repeat generic Bilibili m4s response keeps the known track type', async ()
   }
 });
 
+test('Chromium does not send or notify for an attachment loaded by the extension media panel', async () => {
+  const requests = [];
+  const background = loadBackgroundRuntime({
+    downloaderType: 'fluxdown', autoCapture: true, captureExtensions: 'mp4',
+  }, {
+    fetch: async (url) => {
+      requests.push(url);
+      return Response.json({ success: true });
+    },
+  });
+  const url = 'https://cdn.example.com/video.mp4';
+  const panel = background.chrome.runtime.getURL('popup.html');
+  const response = {
+    method: 'GET', type: 'other', tabId: -1, url, statusCode: 200,
+    responseHeaders: [
+      { name: 'content-type', value: 'video/mp4' },
+      { name: 'content-disposition', value: 'attachment; filename="video.mp4"' },
+    ],
+  };
+  await background.__backgroundTestHooks.mediaManager.prepareMetadataRule({
+    id: 'video', resourceUrl: url, pageUrl: 'https://example.com/watch',
+  });
+  await invokeResponseHeaders(background, { ...response, initiator: panel.replace('/popup.html', '') });
+  const item = { url, filename: 'video.mp4', state: 'in_progress', totalBytes: 1024 };
+  await invokeDownloadCreated(background, { ...item, id: 8, referrer: panel });
+  assert.equal(await invokeDeterminingFilename(background, { ...item, id: 8, referrer: panel }), true);
+  await background.__backgroundTestHooks.mediaManager.clearMetadataRule('video');
+  for (const [id, referrer] of [[18, ''], [19, 'https://example.com/watch']]) {
+    await invokeDownloadCreated(background, { ...item, id, referrer });
+    assert.equal(await invokeDeterminingFilename(background, { ...item, id, referrer }), true);
+  }
+  await new Promise(setImmediate);
+  assert.deepEqual(requests, []);
+  assert.deepEqual(background.chrome._notificationCalls, []);
+
+  await invokeResponseHeaders(background, {
+    ...response, type: 'main_frame', tabId: 1, initiator: 'https://example.com',
+  });
+  await invokeDownloadCreated(background, { ...item, id: 9, referrer: 'https://example.com/watch' });
+  await new Promise(setImmediate);
+  assert.equal(requests.length, 1);
+  assert.equal(background.chrome._notificationCalls.length, 1);
+});
+
 test('FluxDown sends captured downloads directly with request context', async () => {
   const requests = [];
   const background = loadBackgroundRuntime({
@@ -7736,7 +7854,7 @@ test('FluxDown submits a valid video and audio pair in one takeover request', as
   assert.deepEqual(requests, [{
     url: video.resourceUrl,
     audioUrl: audio.resourceUrl,
-    filename: 'My video',
+    filename: 'My video.mp4',
     referrer: pageUrl,
     cookies: 'session=1',
     headers: { 'user-agent': 'test-agent' },
@@ -7748,8 +7866,16 @@ test('FluxDown submits a valid video and audio pair in one takeover request', as
     type, ids: ['video', 'other-host'], filename: 'My video',
   })).ok, true);
   assert.equal(requests[1].audioUrl, otherHost.resourceUrl);
+  assert.equal(requests[1].filename, 'My video.mp4');
   assert.equal(requests[1].cookies, undefined);
   assert.deepEqual(requests[1].headers, { 'user-agent': 'test-agent' });
+
+  for (const [filename, expected] of [['', 'example.com-video.mp4'], ['My video.mkv', 'My video.mkv']]) {
+    assert.equal((await invokeBackgroundMessage(background, {
+      type, ids: ['video', 'audio'], filename,
+    })).ok, true);
+    assert.equal(requests.at(-1).filename, expected);
+  }
 });
 
 test('FluxDown leaves form downloads in the browser and replays only the final GET after a redirect', async () => {

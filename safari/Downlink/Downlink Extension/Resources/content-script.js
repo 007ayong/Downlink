@@ -302,10 +302,25 @@
   if (handleSafariLocalBridgeNavigation()) return;
 
   if (isSafariExtensionRuntime() && window === window.top && /^https?:\/\//i.test(window.location.href || '')) {
-    sendRuntimeMessage({
-      type: 'REGISTER_SAFARI_PAGE_CONTEXT',
-      url: window.location.href || '',
-    }).catch(() => {});
+    let registeredUrl = '';
+    let pendingRegistration;
+    const registerPageContext = () => {
+      const url = window.location.href;
+      if (url === registeredUrl || url === pendingRegistration?.url) return;
+      registeredUrl = '';
+      const registration = { url };
+      pendingRegistration = registration;
+      sendRuntimeMessage({ type: 'REGISTER_SAFARI_PAGE_CONTEXT', url }).then((result) => {
+        if (pendingRegistration === registration && result?.ok) registeredUrl = url;
+      }).catch(() => {}).finally(() => {
+        if (pendingRegistration === registration) pendingRegistration = undefined;
+      });
+    };
+    registerPageContext();
+    if (['youtube.com', 'www.youtube.com', 'm.youtube.com'].includes(new URL(window.location.href).hostname)) {
+      document.addEventListener('yt-navigate-finish', registerPageContext);
+      window.addEventListener('popstate', registerPageContext);
+    }
   }
 
   function looksLikeDownloadLink(link) {

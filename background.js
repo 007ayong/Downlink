@@ -114,6 +114,7 @@ const pendingBrowserDownloadCaptures = new Map();
 const requestHeadersCache = new Map();
 const mediaRequestHeadersCache = new Map();
 const responseHeadersCache = new Map();
+const mediaPanelAttachmentResponses = new Map();
 const redirectIntents = new Map();
 const EXTERNAL_LAUNCHER_TIMEOUT_MS = 3000;
 let contextMenuRefreshVersion = 0;
@@ -1506,6 +1507,24 @@ function isUserDownloadLikeResponse(details = {}) {
   return ['main_frame', 'sub_frame', 'object', 'other'].includes(type);
 }
 
+function isDownlinkPageUrl(url) {
+  const root = chrome.runtime.getURL('');
+  return typeof url === 'string' && (url === root.slice(0, -1) || url.startsWith(root));
+}
+
+function isDownlinkPageResource(details) {
+  return details.type !== 'main_frame' &&
+    [details.initiator, details.documentUrl, details.originUrl].some(isDownlinkPageUrl);
+}
+
+function isMediaPanelDownload(item) {
+  const fromPanel = isDownlinkPageUrl(item.referrer);
+  return [item.finalUrl, item.url].some((url) =>
+    mediaPanelAttachmentResponses.get(url)?.expiresAt > Date.now() ||
+    (fromPanel && mediaManager.getActivePreviewRequestInfo(url))
+  );
+}
+
 function shouldSendFromResponseHeaders(details = {}, classification = {}, redirectIntent = null, sourceFilename = '') {
   if (redirectIntent) {
     return Boolean(classification.shouldCapture && (classification.byDisposition || classification.byExt || classification.byMime));
@@ -1852,6 +1871,13 @@ globalThis.DownlinkMotrix = globalThis.BackgroundMotrix?.createBridge({
 });
 
 const downloaderClients = downloaders.createClients({
+  getPageRequestHeaders: (url, tabId) => {
+    const request = requestHeadersCache.get(url);
+    if (Number.isInteger(tabId) && request?.tabId === tabId && request.expiresAt > Date.now()) {
+      return request.headers;
+    }
+    return {};
+  },
   getConfig: () => config,
   notify,
   onTaskAccepted: ({ provider, gid, taskInfo, status, trackable }) => {
@@ -2184,7 +2210,7 @@ const responseHeaderExtraInfoSpec = isFirefoxRuntime
 chrome.webRequest.onSendHeaders.addListener(
   async (details) => {
     await configReady;
-    if (!config.autoCapture) return;
+    if (!config.autoCapture || isDownlinkPageResource(details)) return;
     const headers = {};
     for (const header of details.requestHeaders || []) headers[header.name.toLowerCase()] = header.value;
     const clickIntent = getDownloadClickIntent(details.url);
@@ -2219,6 +2245,17 @@ chrome.webRequest.onHeadersReceived.addListener(
     if (!config.autoCapture) return;
 
     const contentDisposition = getResponseHeaderValue(details.responseHeaders, 'content-disposition');
+    if (isDownlinkPageResource(details)) {
+      // downloads events can omit the initiator or report a rewritten Referer.
+      if (/^\s*attachment\b/i.test(contentDisposition)) {
+        cleanExpired(mediaPanelAttachmentResponses);
+        mediaPanelAttachmentResponses.set(details.url, { expiresAt: Date.now() + 5000 });
+      }
+      return;
+    }
+    if (details.type === 'main_frame' || getDownloadClickIntent(details.url)) {
+      mediaPanelAttachmentResponses.delete(details.url);
+    }
     const contentType = getResponseHeaderValue(details.responseHeaders, 'content-type');
     const redirectUrl = resolveRedirectUrl(details.url, getResponseHeaderValue(details.responseHeaders, 'location'));
     const totalBytes = parseResponseSize(details.responseHeaders);
@@ -2425,7 +2462,7 @@ if (!isFirefoxRuntime && chrome.downloads.onDeterminingFilename?.addListener) {
       suggest?.();
     };
 
-    if (!config.autoCapture || !isDownloadInProgress(item)) {
+    if (!config.autoCapture || !isDownloadInProgress(item) || isMediaPanelDownload(item)) {
       safeSuggest();
       return;
     }
@@ -2479,7 +2516,7 @@ if (!isFirefoxRuntime && chrome.downloads.onDeterminingFilename?.addListener) {
 
 chrome.downloads.onCreated.addListener(async (item) => {
   await configReady;
-  if (!config.autoCapture || !isDownloadInProgress(item)) return;
+  if (!config.autoCapture || !isDownloadInProgress(item) || isMediaPanelDownload(item)) return;
   if (isRestoredBrowserDownloadItem(item)) return;
 
   const url = item.finalUrl || item.url;
@@ -2572,6 +2609,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         sendResponse(await sendTask({
           url: msg.url,
           youTubePage: msg.youTubePage === true,
+          sourceTabId: msg.youTubePage === true ? msg.sourceTabId : undefined,
           autoDetectFilename: msg.youTubePage === true,
           filename: msg.filename || filenameFromLanzouUrl(msg.url) || '',
           headers: msg.headers || {},

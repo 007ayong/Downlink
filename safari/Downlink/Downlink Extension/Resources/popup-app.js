@@ -1910,8 +1910,9 @@ document.getElementById('sendYouTubePageBtn')?.addEventListener('click', (event)
     type: 'ADD_URL',
     url: page.url,
     youTubePage: true,
+    sourceTabId: currentTabId,
     downloaderType,
-    ...(downloaderType === 'fluxdown' ? { filename: getYouTubePageTitle() } : {}),
+    ...(downloaderType === 'fluxdown' && page.type !== 'playlist' ? { filename: getYouTubePageTitle() } : {}),
   }, (res) => {
     const error = chrome.runtime.lastError?.message || res?.error;
     delete button.dataset.sending;
@@ -2565,7 +2566,9 @@ document.getElementById('mergeRayburstMediaBtn').addEventListener('click', async
   };
   let message = { type: 'ADD_MOTRIX_MEDIA_MERGE', ...merge };
   if (provider === 'fluxdown') {
-    message = { type: 'ADD_FLUXDOWN_MEDIA_MERGE', ids: merge.ids, filename: merge.filename };
+    const typedFilename = filenameInput?.value.trim() || '';
+    const filename = /\.(mp4|mkv)$/i.test(typedFilename) ? typedFilename : merge.filename;
+    message = { type: 'ADD_FLUXDOWN_MEDIA_MERGE', ids: merge.ids, filename };
   } else if (provider === 'motrixnext') {
     message = {
       type: 'ADD_RAYBURST_MEDIA_COLLECTION',

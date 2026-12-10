@@ -2802,13 +2802,14 @@ test('FluxDown submits the selected pair and leaves the output format to FluxDow
   assert.equal(cards[1].querySelector('[data-select-media-id]').checked, true);
   const button = document.getElementById('mergeRayburstMediaBtn');
   assert.equal(button.disabled, false);
-  document.getElementById('rayburstMergeFilename').value = 'my movie';
+  document.getElementById('rayburstMergeFilename').value = 'my movie.mkv';
   assert.equal(document.getElementById('rayburstMergeFormatPicker').hidden, true);
   assert.equal(document.getElementById('fluxdownMergeFormatHint').hidden, false);
+  assert.equal(popup.chrome._sentMessages.some(item => item?.type === 'ADD_FLUXDOWN_MEDIA_MERGE'), false);
   button.click();
   const message = popup.chrome._sentMessages.findLast(item => item?.type === 'ADD_FLUXDOWN_MEDIA_MERGE');
   assert.deepEqual(JSON.parse(JSON.stringify(message)), {
-    type: 'ADD_FLUXDOWN_MEDIA_MERGE', ids: ['video', 'audio'], filename: 'my movie',
+    type: 'ADD_FLUXDOWN_MEDIA_MERGE', ids: ['video', 'audio'], filename: 'my movie.mkv',
   });
 });
 

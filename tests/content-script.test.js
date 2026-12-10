@@ -91,6 +91,10 @@ function loadContentScript({
     setTimeout: setTimeoutFn,
     clearTimeout: clearTimeoutFn,
     window: {
+      addEventListener(type, listener, options) {
+        listeners[type] ||= [];
+        listeners[type].push({ listener, options });
+      },
       history: {
         length: 2,
         back() {
@@ -217,6 +221,10 @@ function loadContentScript({
   }
 
   return {
+    navigateWithinPage(url, eventType) {
+      context.window.location.href = url;
+      for (const { listener } of listeners[eventType] || []) listener();
+    },
     observeMutations(records) { mutationListener(records); },
     removeInlineScript(textContent) {
       mutationListener([{ addedNodes: [], removedNodes: [{ nodeName: 'SCRIPT', textContent }] }]);
@@ -243,6 +251,44 @@ function loadContentScript({
     },
   };
 }
+
+test('Safari reports the current YouTube URL on load, in-app navigation and history traversal', () => {
+  const urls = [];
+  const home = 'https://www.youtube.com/';
+  const video = 'https://www.youtube.com/watch?v=video';
+  const runtime = loadContentScript({
+    runtimeUrl: 'safari-web-extension://test/',
+    initialLocation: home,
+    sendMessage: async (message) => {
+      if (message.type === 'REGISTER_SAFARI_PAGE_CONTEXT') urls.push(message.url);
+      return { ok: true };
+    },
+  });
+  runtime.navigateWithinPage(video, 'yt-navigate-finish');
+  runtime.navigateWithinPage(video, 'yt-navigate-finish');
+  runtime.navigateWithinPage(home, 'popstate');
+  assert.deepEqual(urls, [home, video, home]);
+});
+
+test('Safari retries a failed YouTube page registration for the same URL', async () => {
+  const url = 'https://www.youtube.com/watch?v=video';
+  let attempts = 0;
+  const runtime = loadContentScript({
+    runtimeUrl: 'safari-web-extension://test/',
+    initialLocation: url,
+    sendMessage: async (message) => {
+      if (message.type === 'REGISTER_SAFARI_PAGE_CONTEXT' && ++attempts === 1) {
+        throw new Error('background unavailable');
+      }
+      return { ok: true };
+    },
+  });
+  await flushAsyncHandlers();
+  runtime.navigateWithinPage(url, 'yt-navigate-finish');
+  await flushAsyncHandlers();
+  runtime.navigateWithinPage(url, 'yt-navigate-finish');
+  assert.equal(attempts, 2);
+});
 
 test('Safari local DNR bridge carries the original target to background before going back', async () => {
   const messages = [];

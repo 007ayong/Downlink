@@ -489,39 +489,7 @@ async function attachAria2OriginalUris(result) {
   return Array.isArray(result) ? Promise.all(result.map(attach)) : attach(result);
 }
 
-function cookiesGetAll(details) {
-  return new Promise((resolve) => {
-    if (!chrome.cookies?.getAll) {
-      resolve([]);
-      return;
-    }
-    let settled = false;
-    const finish = (cookies) => {
-      if (settled) return;
-      settled = true;
-      resolve(Array.isArray(cookies) ? cookies : []);
-    };
-    try {
-      const result = chrome.cookies.getAll(details, (cookies) => {
-        if (getRuntimeLastErrorMessage()) finish([]);
-        else finish(cookies);
-      });
-      if (result && typeof result.then === 'function') result.then(finish).catch(() => finish([]));
-    } catch {
-      finish([]);
-    }
-  });
-}
-
-async function getCookieHeaderForUrl(url = '') {
-  if (!/^https?:\/\//i.test(String(url || ''))) return '';
-  const cookies = await cookiesGetAll({ url });
-  return cookies
-    .filter((cookie) => cookie?.name)
-    .sort((left, right) => String(right.path || '/').length - String(left.path || '/').length)
-    .map((cookie) => `${cookie.name}=${cookie.value || ''}`)
-    .join('; ');
-}
+const { getCookieHeaderForUrl } = shared;
 
 async function loadStoredConfig() {
   let canMigrate = true;
@@ -2848,6 +2816,13 @@ globalThis.DownlinkMotrix = globalThis.BackgroundMotrix?.createBridge({
 });
 
 const downloaderClients = downloaders.createClients({
+  getPageRequestHeaders: (url, tabId) => {
+    const request = requestHeadersCache.get(url);
+    if (Number.isInteger(tabId) && request?.tabId === tabId && request.expiresAt > Date.now()) {
+      return request.headers;
+    }
+    return {};
+  },
   getConfig: () => config,
   notify,
   onTaskAccepted: ({ provider, gid, taskInfo, status, trackable }) => {
@@ -2931,6 +2906,9 @@ const {
 } = downloaderClients;
 
 async function hydrateSafariTaskRequestContext(taskInfo = {}) {
+  if (config.downloaderType === 'fluxdown' && !taskInfo.audioTrack && shared.getYouTubePage(taskInfo.url)) {
+    return taskInfo;
+  }
   const headers = { ...(taskInfo.headers || {}) };
   const cookieHeader = headers.cookie ? '' : await getCookieHeaderForUrl(taskInfo.url);
   if (cookieHeader) headers.cookie = cookieHeader;
@@ -3276,6 +3254,9 @@ async function handleSafariSendHeaders(details) {
     if (bridgeTargetUrl && details.type === 'other' && typeof details.tabId === 'number') {
       cleanExpired(dnrNavigationCandidates);
       const candidate = dnrNavigationCandidates.get(details.tabId);
+      if (!candidate && (details.tabId < 0 || mediaManager.getActivePreviewRequestInfo(bridgeTargetUrl))) {
+        return;
+      }
       if (candidate && candidate.url !== bridgeTargetUrl) {
         writeProbeLog('local DNR other-resource request rejected for mismatched candidate', {
           tabId: details.tabId,
@@ -3588,15 +3569,16 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           }),
         });
         break;
-      case 'REGISTER_SAFARI_PAGE_CONTEXT':
-        sendResponse({
-          ok: rememberSafariCommittedPage(
-            sender?.tab?.id,
-            msg.url,
-            sender?.tab?.windowId
-          ),
-        });
+      case 'REGISTER_SAFARI_PAGE_CONTEXT': {
+        const tabId = sender?.tab?.id;
+        const ok = rememberSafariCommittedPage(tabId, msg.url, sender?.tab?.windowId);
+        if (ok) {
+          await syncMediaSniffingStateForTab(tabId, msg.url);
+          broadcastUpdate(tabId);
+        }
+        sendResponse({ ok });
         break;
+      }
       case 'CAPTURE_SAFARI_IFRAME_NAVIGATION': {
         const url = String(msg.url || '');
         const tabId = sender?.tab?.id;
@@ -3839,6 +3821,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         sendResponse(await sendTask({
           url: msg.url,
           youTubePage: msg.youTubePage === true,
+          sourceTabId: msg.youTubePage === true ? msg.sourceTabId : undefined,
           autoDetectFilename: msg.youTubePage === true,
           filename: msg.filename || filenameFromLanzouUrl(msg.url) || '',
           headers: msg.headers || {},

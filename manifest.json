@@ -5,6 +5,7 @@
   "description": "__MSG_extensionDescription__",
   "default_locale": "zh_CN",
   "permissions": [
+    "cookies",
     "declarativeNetRequest",
     "downloads",
     "storage",

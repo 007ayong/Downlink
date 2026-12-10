@@ -729,7 +729,7 @@ test('Safari carries other-resource targets in the authenticated HTTP bridge req
   assert.match(handler, /openPendingSurface: true/);
 });
 
-test('Safari hands off an iframe bridge request without a content-script message', async () => {
+test('Safari hands off iframe downloads and ignores unrelated metadata bridge requests', async () => {
   const source = readSafariBackground();
   const bridge = 'http://127.0.0.1:17651/downlink-dnr/123e4567-e89b-12d3-a456-426614174000';
   const url = 'https://files.example/fetch?token=a%2Fb&part=2';
@@ -747,7 +747,10 @@ test('Safari hands off an iframe bridge request without a content-script message
       return { ok: true };
     },
     writeProbeLog: () => {},
-    mediaManager: { getActivePreviewRequestInfo: () => null },
+    dnrNavigationCandidates: new Map(),
+    mediaManager: {
+      getActivePreviewRequestInfo: (target) => target === url ? { modes: ['metadata'] } : null,
+    },
     getDownloadClickIntent: () => null,
     isMediaSniffingEnabled: () => false,
     requestHeadersCache: new Map(),
@@ -766,6 +769,16 @@ test('Safari hands off an iframe bridge request without a content-script message
   assert.equal(captures[0].isFrameDownload, true);
   assert.equal(context.safariFrameBridgeTargetUrl(request.url.replace(':17651', ':17652')), '');
   assert.equal(context.safariLocalBridgeRequestTargetUrl(request.url), '');
+
+  const metadataRequest = { ...request, type: 'other', url: `${bridge}/?url=${url}` };
+  await context.handleSafariSendHeaders(metadataRequest);
+  await context.handleSafariSendHeaders({ ...metadataRequest, tabId: -1 });
+  assert.equal(captures.length, 1);
+
+  context.dnrNavigationCandidates.set(request.tabId, { url });
+  await context.handleSafariSendHeaders(metadataRequest);
+  assert.equal(captures.length, 2);
+  assert.equal(captures[1].captureSource, 'safari-local-dnr-other');
 });
 
 test('Safari hands off iframe navigation and error events only for a confirmed loopback redirect', async () => {

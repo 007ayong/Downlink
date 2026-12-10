@@ -40,6 +40,7 @@
     getPendingRayburstRequest,
     savePendingRayburstRequest,
     removePendingRayburstRequest,
+    getPageRequestHeaders = () => ({}),
     fetchRequest = fetch,
   }) {
     let rpcId = 1;
@@ -948,10 +949,42 @@
       try {
         const youtubePage = shared.getYouTubePage?.(taskInfo.url);
         if (youtubePage && !taskInfo.audioTrack) {
-          const filename = taskInfo.filename;
+          const endpoint = new URL(buildFluxdownEndpoint(config, '/download'));
+          const local = ['127.0.0.1', 'localhost', '[::1]'].includes(endpoint.hostname);
+          const pageHeaders = getPageRequestHeaders(youtubePage.url, taskInfo.sourceTabId);
+          const headers = buildStreamingRequestHeaders({
+            headers: {
+              ...pageHeaders,
+              ...taskInfo.headers,
+            },
+          });
+          delete headers.referer;
+          delete headers.cookie;
+          if (!local) {
+            delete headers.authorization;
+            for (const name of Object.keys(headers)) {
+              if (name.startsWith('x-')) delete headers[name];
+            }
+          }
+          const userAgent = sanitizeRayburstHeaderValue(global.navigator?.userAgent);
+          if (!headers['user-agent'] && userAgent) headers['user-agent'] = userAgent;
+          const cookies = local && taskInfo.youTubePage
+            ? sanitizeRayburstHeaderValue(
+              await shared.getCookieHeaderForUrl(youtubePage.url, taskInfo.sourceTabId) || pageHeaders.cookie
+            )
+            : '';
+          const videoName = youtubePage.type !== 'playlist' && taskInfo.filename
+            ? taskInfo.filename.replace(/\.mp4$/i, '') + '.mp4'
+            : '';
           await submitFluxdownDownload(config, {
             url: youtubePage.url,
-            ...(filename ? { filename } : {}),
+            referrer: youtubePage.url,
+            // FluxDown displays the captured filename as the out= option.
+            ...(taskInfo.youTubePage
+              ? { filename: videoName, fileSize: videoName ? -1 : 0 }
+              : taskInfo.filename ? { filename: taskInfo.filename } : {}),
+            ...(cookies ? { cookies } : {}),
+            ...(Object.keys(headers).length ? { headers } : {}),
           });
           if (!taskInfo.youTubePage) {
             notify(t('sentToLabel', ['FluxDown'], '已发送到 FluxDown'), youtubePage.url);
@@ -979,7 +1012,11 @@
           }
         }
         const { cookie, referer, ...headers } = requestHeaders;
-        const filename = taskInfo.filename?.split(/[\\/]/).pop();
+        let filename = taskInfo.filename?.split(/[\\/]/).pop();
+        if (audioTrack && !/\.(mp4|mkv)$/i.test(filename || '')) {
+          const basename = (filename || '').trim().replace(/\.(m4s|ts|webm|mov|m4v|avi|flv)$/i, '');
+          filename = `${basename || 'video'}.mp4`;
+        }
         const method = String(taskInfo.method || 'GET').toUpperCase();
         const payload = {
           url: videoUrl,
