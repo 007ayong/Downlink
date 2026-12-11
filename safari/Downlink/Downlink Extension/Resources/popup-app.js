@@ -113,7 +113,7 @@ function positionMediaHoverPreview(card, popover) {
 }
 
 function openMediaHoverPreview(item, card) {
-  if (isSafariPopupRuntime()) return;
+  if (isSafariPopupRuntime() || isFlvMedia(item)) return;
   if (!item?.resourceUrl || !item?.id) return;
   if (mediaHoverPreviewState.itemId === item.id && mediaHoverPreviewState.popover) {
     clearMediaHoverPreviewTimers();
@@ -194,7 +194,7 @@ function openMediaHoverPreview(item, card) {
 }
 
 function scheduleMediaHoverPreview(item, card) {
-  if (isSafariPopupRuntime()) return;
+  if (isSafariPopupRuntime() || isFlvMedia(item)) return;
   clearMediaHoverPreviewTimers();
   mediaHoverPreviewState.timer = setTimeout(() => {
     mediaHoverPreviewState.timer = null;
@@ -1006,7 +1006,7 @@ function createMediaCard(item, { iconSrc, durationText, resolutionText, displayF
   meta.className = 'media-meta';
   // Manifest Content-Length is only the playlist text size, not the media
   // payload size, so do not present it as a downloadable file size.
-  if (!item.streamProtocol) {
+  if (!item.streamProtocol && displayKind !== 'live') {
     meta.appendChild(createMediaFact('size', item.size ? fmt(item.size) : popupAppT('unknownSize', undefined, '大小未知')));
   }
   if (resolutionText) meta.appendChild(createMediaFact('resolution', resolutionText, 'media-resolution'));
@@ -1022,8 +1022,16 @@ function createMediaCard(item, { iconSrc, durationText, resolutionText, displayF
 
   const actions = document.createElement('div');
   actions.className = 'media-actions';
-  const previewBtn = createTextElement('button', 'task-btn media-preview-toggle', popupAppT('previewMedia', undefined, '预览'));
+  const flv = isFlvMedia(item);
+  const previewBtn = createTextElement('button', 'task-btn media-preview-toggle', flv
+    ? popupAppT('flvPreviewUnsupported', undefined, 'FLV 不支持预览')
+    : popupAppT('previewMedia', undefined, '预览'));
   previewBtn.dataset.id = item.id;
+  if (flv) {
+    previewBtn.disabled = true;
+    previewBtn.title = popupAppT('flvPreviewUnsupportedDetail', undefined, 'FLV 暂不支持预览，可发送到下载器。');
+    previewBtn.setAttribute('aria-label', previewBtn.title);
+  }
   const copyBtn = createTextElement('button', 'task-btn', popupAppT('copyLink', undefined, '复制链接'));
   copyBtn.dataset.copyUrl = item.resourceUrl || '';
   const sendBtn = createTextElement('button', 'task-btn media-send-btn', getSendLabel(currentConfig));
@@ -1586,6 +1594,54 @@ function probeMediaMetadataInMainWorld(resourceUrl) {
         if (reader) { try { void reader.cancel().catch(() => {}); } catch {} }
       }
     }
+    async function probeBilibiliLiveVariant(variantUrls, playlistUrl, parseMp4) {
+      // Some Bilibili live masters contain a single CDN handoff without a
+      // RESOLUTION attribute. Do not guess a rendition or follow arbitrary hosts.
+      if (globalThis.location?.hostname !== 'live.bilibili.com' || variantUrls.length !== 1) return {};
+      const isBilibiliCDN = (host) => /(?:^|\.)bilivideo\.(?:com|cn)$/i.test(host);
+      const readLimit = 64 * 1024;
+      let controller;
+      let timer;
+      let reader;
+      try {
+        const playlist = new URL(playlistUrl);
+        const variant = new URL(variantUrls[0], playlist);
+        if (playlist.protocol !== 'https:' || playlist.port || !isBilibiliCDN(playlist.hostname) ||
+            variant.protocol !== 'https:' || variant.username || variant.password || variant.port ||
+            !(isBilibiliCDN(variant.hostname) || /\.v\.smtcdns\.net$/i.test(variant.hostname)) ||
+            variant.href === playlist.href) return {};
+        controller = new AbortController();
+        timer = setTimeout(() => controller.abort(), 2200);
+        const response = await fetch(variant.href, {
+          headers: { Range: 'bytes=0-' + (readLimit - 1) },
+          credentials: 'omit', redirect: 'error', signal: controller.signal,
+        });
+        if (!response.ok || !response.body?.getReader) return {};
+        reader = response.body.getReader();
+        const bytes = new Uint8Array(readLimit);
+        let size = 0;
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (size + value.byteLength > readLimit) return {};
+          bytes.set(value, size);
+          size += value.byteLength;
+        }
+        const manifest = new TextDecoder().decode(bytes.subarray(0, size));
+        if (!/^\s*#EXTM3U\b/i.test(manifest) || !/^#EXTINF:/mi.test(manifest) ||
+            /^#EXT-X-(?:STREAM-INF:|ENDLIST\s*$|PLAYLIST-TYPE\s*:\s*VOD\s*$)/mi.test(manifest)) return {};
+        clearTimeout(timer);
+        const dimensions = await probeHlsInitDimensions(
+          manifest.split(/\r?\n/).map((line) => line.trim()), variant.href, parseMp4);
+        return { isLive: true, duration: 0, ...dimensions };
+      } catch {
+        return {};
+      } finally {
+        clearTimeout(timer);
+        controller?.abort();
+        if (reader) { try { void reader.cancel().catch(() => {}); } catch {} }
+      }
+    }
     function parseMp4Metadata(buffer) {
     const bytes = new Uint8Array(buffer);
     const view = new DataView(buffer);
@@ -1698,7 +1754,7 @@ function probeMediaMetadataInMainWorld(resourceUrl) {
             if (!/^#EXT-X-STREAM-INF:/i.test(lines[index])) continue;
             const relativeUrl = lines.slice(index + 1).find((line) => line && !line.startsWith('#'));
             if (!relativeUrl) continue;
-            try { variantUrls.push(new URL(relativeUrl, resourceUrl).href); } catch {}
+            try { variantUrls.push(new URL(relativeUrl, xhr.responseURL || resourceUrl).href); } catch {}
           }
           const resolutions = Array.from(manifest.matchAll(/\bRESOLUTION\s*=\s*(\d+)x(\d+)/gi))
             .map((match) => ({ width: Number(match[1]) || 0, height: Number(match[2]) || 0 }))
@@ -1716,6 +1772,9 @@ function probeMediaMetadataInMainWorld(resourceUrl) {
             if (durations.length && !bestResolution.width) {
               void probeHlsInitDimensions(lines, xhr.responseURL || resourceUrl, parseMp4Metadata)
                 .then((dimensions) => finish({ ...hlsFallback, ...dimensions }));
+            } else if (!bestResolution.width && variantUrls.length === 1) {
+              void probeBilibiliLiveVariant(variantUrls, xhr.responseURL || resourceUrl, parseMp4Metadata)
+                .then((metadata) => finish({ ...hlsFallback, ...metadata }));
             } else {
               finish(hlsFallback);
             }
@@ -1737,7 +1796,11 @@ function probeMediaMetadataInMainWorld(resourceUrl) {
   });
 }
 
-function probeMediaMetadataInSourceTab(item, timeoutMs = 12500) {
+function isFlvMedia(item) {
+  return globalThis.PopupUI?.isFlvMedia(item) === true;
+}
+
+function probeMediaMetadataInSourceTab(item, timeoutMs = 12500, probeFlv = false) {
   const tabId = Number.isInteger(item?.tabId) ? item.tabId : currentTabId;
   if (!Number.isInteger(tabId)) return Promise.resolve(null);
   return new Promise((resolve) => {
@@ -1749,7 +1812,7 @@ function probeMediaMetadataInSourceTab(item, timeoutMs = 12500) {
       resolve(result?.ok ? result : null);
     };
     const timeout = setTimeout(() => finish(null), timeoutMs);
-    if (chrome.scripting?.executeScript) {
+    if (!probeFlv && chrome.scripting?.executeScript) {
       try {
         chrome.scripting.executeScript({
           target: { tabId },
@@ -1776,6 +1839,7 @@ function probeMediaMetadataInSourceTab(item, timeoutMs = 12500) {
         resourceUrl: item.resourceUrl,
         kind: item.kind,
         streamProtocol: item.streamProtocol,
+        ...(probeFlv ? { probeFlv: true } : {}),
       }, (result) => {
         if (chrome.runtime.lastError) {
           finish(null);
@@ -1860,6 +1924,28 @@ function loadMediaMetadata(item, card) {
       if (!cleanedUp) mediaEl.src = item.resourceUrl;
     },
   };
+  if (isFlvMedia(item)) {
+    probeMediaMetadataInSourceTab(item, 4000, true).then((result) => {
+      if (cleanedUp) return;
+      if (!result?.width || !result?.height) {
+        markMetadataFailed();
+        return;
+      }
+      const resolutionEl = card.querySelector('.media-resolution');
+      if (resolutionEl) resolutionEl.textContent = `${result.width}×${result.height}`;
+      chrome.runtime.sendMessage({
+        type: 'UPDATE_MEDIA_METADATA',
+        id: item.id,
+        width: result.width,
+        height: result.height,
+        kind: 'video',
+        metadataFailed: false,
+        metadataProbed: true,
+      }, () => {});
+      removeMediaEl();
+    });
+    return;
+  }
   const sourcePageProbePreferred = isSafariPopupRuntime() ||
     item.streamProtocol === 'hls' ||
     /\.m3u8(?:[?#\s]|$)/i.test(`${item.resourceUrl || ''} ${item.filename || ''}`);
@@ -2089,7 +2175,7 @@ function renderMedia(mediaByTab, pausedTabs = [], mediaBlacklistBlockedTabs = []
   const activeHoverItem = mediaHoverPreviewState.itemId
     ? media.find((item) => item.id === mediaHoverPreviewState.itemId)
     : null;
-  if (!activeHoverItem) {
+  if (!activeHoverItem || isFlvMedia(activeHoverItem)) {
     closeMediaHoverPreview();
   } else {
     const title = mediaHoverPreviewState.popover?.querySelector?.('.media-hover-preview-title');
@@ -2107,7 +2193,7 @@ function renderMedia(mediaByTab, pausedTabs = [], mediaBlacklistBlockedTabs = []
       positionMediaHoverPreview(card, mediaHoverPreviewState.popover);
     }
     const iconWrap = card.querySelector('.media-icon');
-    if (!isSafariPopupRuntime()) {
+    if (!isSafariPopupRuntime() && !isFlvMedia(item)) {
       if (iconWrap) iconWrap.addEventListener('mouseenter', () => scheduleMediaHoverPreview(item, card));
       if (iconWrap) iconWrap.addEventListener('mouseleave', scheduleCloseMediaHoverPreview);
       card.addEventListener('mouseleave', scheduleCloseMediaHoverPreview);
@@ -2246,6 +2332,7 @@ function renderMedia(mediaByTab, pausedTabs = [], mediaBlacklistBlockedTabs = []
 
     card.querySelector('.media-preview-toggle').addEventListener('click', (event) => {
       const btn = event.currentTarget;
+      if (btn.disabled || isFlvMedia(item)) return;
       btn.disabled = true;
       const originalText = btn.textContent;
       btn.textContent = popupAppT('opening', undefined, '打开中…');

@@ -176,8 +176,7 @@ test('Safari preview streams authenticated media through its source tab', async 
   context.globalThis = context;
 
   const script = fs.readFileSync(path.join(__dirname, '..', 'preview.js'), 'utf8');
-  vm.runInNewContext(script, context, { filename: 'preview.js' });
-  await new Promise((resolve) => setTimeout(resolve, 30));
+  await vm.runInNewContext(script, context, { filename: 'preview.js' });
 
   assert.equal(scriptingCalls.length, 1);
   assert.equal(scriptingCalls[0].target.tabId, 42);
@@ -199,4 +198,59 @@ test('Safari preview streams authenticated media through its source tab', async 
 
   assert.equal(scriptingCalls.length, callsBeforeHls);
   assert.equal(players.at(-1).src, hlsUrl);
+});
+
+test('preview hides stale size labels for recognized live streams and keeps VOD size', () => {
+  const context = { window: {}, document: {}, chrome: {}, location: { search: '' }, URLSearchParams };
+  vm.createContext(context);
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'lib', 'popup-ui.js'), 'utf8'), context);
+  const source = fs.readFileSync(path.join(__dirname, '..', 'preview.js'), 'utf8');
+  const subtitle = vm.runInContext(source.slice(0, source.indexOf('function setStatus(')) + '\nbuildSubtitle', context);
+  const sample = { kind: 'video', size: 1024, width: 1088, height: 1920 };
+  assert.equal(subtitle({ ...sample, filename: 'live.flv' }), '直播 · 1088×1920');
+  assert.equal(subtitle({ ...sample, filename: 'live.m3u8', isLive: true }), '直播 · 1088×1920');
+  assert.equal(subtitle({ ...sample, filename: 'file.flv', isLive: false }), '视频 · 1.0 KB · 1088×1920');
+});
+
+test('an existing FLV preview URL shows the notice, without requesting a player or preview headers', async () => {
+  const elements = new Map();
+  const players = [];
+  const messages = [];
+  const getElement = (id) => {
+    if (!elements.has(id)) elements.set(id, createElement());
+    return elements.get(id);
+  };
+  const media = {
+    id: 'flv', filename: 'live.flv', mime: 'video/x-flv', kind: 'video',
+    resourceUrl: 'https://cdn.example/live.flv', width: 1088, height: 1920,
+  };
+  const context = vm.createContext({
+    URL, URLSearchParams, location: { search: '?id=flv' }, window: {},
+    document: {
+      getElementById: getElement,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      createElement(tag) {
+        if (tag === 'video' || tag === 'audio') players.push(tag);
+        return createElement(tag);
+      },
+    },
+    chrome: {
+      storage: { sync: { get(_defaults, callback) { callback({ language: 'auto' }); } } },
+      runtime: {
+        sendMessage(message, callback) {
+          messages.push(message.type);
+          callback({ ok: true, media });
+        },
+      },
+    },
+  });
+  for (const file of ['lib/popup-ui.js', 'preview.js']) {
+    await vm.runInContext(fs.readFileSync(path.join(__dirname, '..', file), 'utf8'), context);
+  }
+  assert.deepEqual(messages, ['GET_MEDIA_ITEM']);
+  assert.deepEqual(players, []);
+  assert.match(getElement('status').textContent, /FLV.*不支持预览.*下载器/);
+  assert.equal(typeof getElement('copyBtn').onclick, 'function');
+  assert.equal(typeof getElement('sendBtn').onclick, 'function');
 });

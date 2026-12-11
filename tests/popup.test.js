@@ -3008,3 +3008,66 @@ test('FluxDown uses the supplied provider icon and tests the current form settin
   assert.equal(config.fluxdownUrl, 'http://localhost:17801');
   assert.equal(config.fluxdownToken, 'live-key');
 });
+
+test('FLV metadata in Chrome uses the capped source probe without a native playback fallback', async () => {
+  for (const tabMessageResponse of [{ ok: true, width: 1080, height: 1920 }, { ok: false }]) {
+    const popup = loadPopupRuntime({
+      tabMessageResponse,
+      scriptingExecuteScript: () => { throw new Error('FLV must not use the regular probe'); },
+    });
+    const card = popup.document.createElement('div');
+    popup.loadMediaMetadata({
+      id: 'flv', tabId: 7, kind: 'video', mime: 'video/x-flv',
+      resourceUrl: 'https://cdn.example.com/live.flv',
+    }, card);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    assert.equal(popup.chrome._tabMessages[0].message.probeFlv, true);
+    const messages = popup.chrome._sentMessages;
+    assert.equal(messages.some((message) => message?.type === 'PREPARE_MEDIA_METADATA_BATCH'), false);
+    const update = messages.find((message) => message?.type === 'UPDATE_MEDIA_METADATA');
+    assert.equal(update.metadataFailed, !tabMessageResponse.ok);
+    assert.equal('duration' in update || 'isLive' in update, false);
+    if (tabMessageResponse.ok) assert.deepEqual([update.width, update.height, update.metadataProbed], [1080, 1920, true]);
+  }
+});
+
+test('live FLV cards omit size while on-demand FLV retains it', () => {
+  const popup = loadPopupRuntime();
+  const media = { id: 'flv', filename: 'video.flv', kind: 'video', width: 1088, height: 1920, size: 1024 };
+  const labels = { durationText: '', resolutionText: '1088×1920', iconSrc: '', displayFilename: media.filename };
+  const facts = (isLive) => popup.createMediaCard({ ...media, isLive }, labels)
+    .querySelectorAll('.media-fact').map((entry) => entry.children.at(-1).textContent);
+  assert.deepEqual(facts(undefined), ['1088×1920']);
+  assert.deepEqual(facts(true), ['1088×1920']);
+  assert.equal(facts(false).length, 2);
+  assert.match(facts(false)[0], /KB/);
+});
+
+test('FLV preview is disabled in Chrome and Safari while copy and send remain enabled', async () => {
+  const items = [
+    { id: 'flv', resourceUrl: 'https://cdn.example/live.FLV?auth=x', filename: 'live.flv', mime: 'video/x-flv' },
+    { id: 'flvMime', resourceUrl: 'https://cdn.example/live.xs', filename: 'live.xs', mime: 'video/x-flv; charset=binary' },
+    { id: 'mp4', resourceUrl: 'https://cdn.example/file.mp4?note=.flv', filename: 'file.mp4', mime: 'video/mp4' },
+  ].map((item) => ({ ...item, tabId: 1, kind: 'video', width: 1088, height: 1920, metadataProbed: true }));
+  for (const runtimeUrl of ['chrome-extension://test/', 'safari-web-extension://test/']) {
+    const popup = loadPopupRuntime({ runtimeUrl, state: { media: { 1: items } } });
+    await popup.refreshAll();
+    const cards = popup.document.getElementById('mediaList').children;
+    assert.equal(cards.length, 3);
+    for (const card of cards.slice(0, 2)) {
+      const button = card.querySelector('.media-preview-toggle');
+      assert.equal(button.disabled, true);
+      assert.match(button.textContent, /FLV/);
+      assert.equal(card.querySelector('.media-icon')._listeners.mouseenter, undefined);
+      assert.ok(card.querySelector('[data-copy-url]').dataset.copyUrl);
+      assert.equal(Boolean(card.querySelector('.media-send-btn').disabled), false);
+      button.click();
+    }
+    assert.equal(popup.chrome._createdTabs.length, 0);
+    const mp4 = cards[2].querySelector('.media-preview-toggle');
+    assert.equal(Boolean(mp4.disabled), false);
+    mp4.click();
+    assert.equal(popup.chrome._createdTabs.length, 1);
+    assert.match(popup.chrome._createdTabs[0].url, /id=mp4$/);
+  }
+});

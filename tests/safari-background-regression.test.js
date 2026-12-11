@@ -1443,3 +1443,125 @@ test('repository Safari rule feed preserves bundled defaults and shares the app 
   assert.match(source, /shared\.set\("", forKey: "ruleFeedURL"\)/);
   assert.match(source, /didFinish navigation:[^]*?syncRules\(\)[^]*?scheduledTimer\(withTimeInterval: 3600, repeats: true\)/);
 });
+
+test('Chrome and content-script probes resolve a Bilibili live CDN handoff without guessing other variants', async () => {
+  const parent = 'https://d1--edge.bilivideo.com/live/index.m3u8';
+  const variant = 'https://live-edge.v.smtcdns.net/live/sub/index.m3u8?cdn=1';
+  const init = 'https://live-edge.v.smtcdns.net/live/sub/init.mp4?media=1';
+  const unrelated = 'https://other.example/sub.m3u8';
+  const master = (urls) => '#EXTM3U\n' +
+    urls.map((url) => '#EXT-X-STREAM-INF:BANDWIDTH=2560000\n' + url).join('\n') + '\n';
+  const live = '#EXTM3U\n#EXT-X-MAP:URI="init.mp4?media=1"\n#EXTINF:6,\nsegment.m4s\n';
+  const bytes = new Uint8Array(160);
+  bytes.set([0x74, 0x6b, 0x68, 0x64], 4);
+  const view = new DataView(bytes.buffer);
+  view.setUint32(84, 1280 * 65536);
+  view.setUint32(88, 720 * 65536);
+
+  for (const [file, name] of [
+    ['popup-app.js', 'probeMediaMetadataInMainWorld'],
+    ['content-script.js', 'probeMediaMetadataInPage'],
+  ]) {
+    const text = fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
+    const start = text.indexOf('function ' + name + '(');
+    const end = text.indexOf('\n' + (file === 'popup-app.js' ? 'function ' : '  function '), start + 10);
+    for (const [urls, sourceHost, child, result, expectedRequests] of [
+      [[variant], 'live.bilibili.com', live, [1280, 720, true], [variant, init]],
+      [[variant], 'live.bilibili.com', live + '#EXT-X-ENDLIST\n', [0, 0, undefined], [variant]],
+      [[variant], 'live.bilibili.com', 'x'.repeat(65537), [0, 0, undefined], [variant]],
+      [[variant, unrelated], 'live.bilibili.com', live, [0, 0, undefined], []],
+      [[unrelated], 'live.bilibili.com', live, [0, 0, undefined], []],
+      [[variant], 'example.com', live, [0, 0, undefined], []],
+    ]) {
+      const requests = [];
+      class ManifestXHR {
+        open() {}
+        setRequestHeader() {}
+        abort() {}
+        send() {
+          this.status = 200;
+          this.responseURL = parent;
+          this.response = new TextEncoder().encode(master(urls)).buffer;
+          queueMicrotask(() => this.onload());
+        }
+      }
+      const probe = vm.runInNewContext(text.slice(start, end) + '\n' + name, {
+        URL, TextDecoder, ArrayBuffer, Uint8Array, DataView, AbortController,
+        location: { hostname: sourceHost }, XMLHttpRequest: ManifestXHR, setTimeout, clearTimeout,
+        fetch: async (url, options) => {
+          requests.push(url);
+          assert.equal(options.credentials, 'omit');
+          assert.equal(options.redirect, 'error');
+          assert.equal(options.headers.Range, url === variant ? 'bytes=0-65535' : 'bytes=0-262143');
+          return url === variant ? new Response(child) : new Response(bytes);
+        },
+        document: { createElement: () => ({ style: {}, addEventListener() {} }), body: { appendChild() {} } },
+      });
+      const actual = file === 'popup-app.js' ? await probe(parent) :
+        await new Promise((resolve) => probe({ resourceUrl: parent, kind: 'video' }, resolve));
+      assert.equal(actual.ok, true);
+      assert.deepEqual([actual.width, actual.height, actual.isLive], result, file);
+      assert.deepEqual(requests, expectedRequests, file);
+      assert.equal(actual.duration, 0);
+    }
+  }
+});
+
+test('FLV source probe finds portrait dimensions in streaming metadata and cancels after the header', async () => {
+  const source = fs.readFileSync(path.join(__dirname, '..', 'content-script.js'), 'utf8');
+  const start = source.indexOf('  function probeMediaMetadataInPage(');
+  const end = source.indexOf('\n  function ', start + 4);
+  const key = (name) => Buffer.concat([Buffer.from([0, name.length]), Buffer.from(name)]);
+  const number = (n) => { const field = Buffer.alloc(9); field.writeDoubleBE(n, 1); return field; };
+  const makeFlv = (width, height) => {
+    const metadata = Buffer.concat([
+      Buffer.from([2]), key('onMetaData'), Buffer.from([8, 0, 0, 0, 3]),
+      key('duration'), number(480), key('height'), number(height), key('width'), number(width),
+      Buffer.from([0, 0, 9]),
+    ]);
+    const header = Buffer.from([0x46, 0x4c, 0x56, 1, 5, 0, 0, 0, 9, 0, 0, 0, 0]);
+    const tag = Buffer.alloc(11);
+    tag[0] = 18; tag.writeUIntBE(metadata.length, 1, 3);
+    return Buffer.concat([header, tag, metadata]);
+  };
+  for (const [sample, expected] of [
+    [makeFlv(1080, 1920), [1080, 1920]],
+    [makeFlv(40000, 1920), null],
+    [makeFlv(1080, 1920).subarray(0, 30), null],
+    [Buffer.from('NOT FLV HEADER'), null],
+    [Buffer.alloc(262145, 1), null],
+  ]) {
+    let cancelled = false;
+    let reads = 0;
+    let request;
+    const chunks = [sample.subarray(0, 7), sample.subarray(7)];
+    const probe = vm.runInNewContext(source.slice(start, end) + '\nprobeMediaMetadataInPage', {
+      URL, TextDecoder, Uint8Array, DataView, AbortController, setTimeout, clearTimeout,
+      fetch: async (url, options) => {
+        request = { url, options };
+        return { ok: true, body: { getReader: () => ({
+          read: async () => {
+            reads += 1;
+            return chunks.length ? { value: chunks.shift(), done: false } : { done: true };
+          },
+          cancel: async () => { cancelled = true; },
+        }) } };
+      },
+    });
+    const result = await new Promise((resolve) => probe({
+      probeFlv: true, resourceUrl: 'https://cdn.example/live.flv',
+    }, resolve));
+    assert.equal(cancelled, true);
+    assert.equal(request.options.signal.aborted, true);
+    assert.equal(request.options.credentials, 'omit');
+    assert.equal(request.options.redirect, 'error');
+    assert.equal(request.options.headers.Range, 'bytes=0-262143');
+    if (expected) {
+      assert.equal(reads, 2);
+      assert.deepEqual([result.width, result.height], expected);
+      assert.equal('duration' in result || 'isLive' in result, false);
+    } else {
+      assert.equal(result.ok, false);
+    }
+  }
+});

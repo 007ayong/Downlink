@@ -489,6 +489,125 @@
       return false;
     }
 
+
+    async function probeFlvDimensions() {
+      const limit = 256 * 1024;
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 2500);
+      const unavailable = { ok: false, error: 'flv-dimensions-unavailable' };
+      let reader;
+      try {
+        const url = new URL(resourceUrl);
+        if (url.username || url.password) return unavailable;
+        const response = await fetch(url.href, {
+          headers: { Range: 'bytes=0-' + (limit - 1) },
+          credentials: 'omit', redirect: 'error', signal: controller.signal,
+        });
+        if (!response.ok || !response.body?.getReader) return unavailable;
+        reader = response.body.getReader();
+        const bytes = new Uint8Array(limit);
+        const view = new DataView(bytes.buffer);
+        const decoder = new TextDecoder();
+        let size = 0;
+        let tagOffset = 0;
+        let tagCount = 0;
+
+        const readScript = (start, end) => {
+          let cursor = start;
+          let budget = 512;
+          const take = (length) => {
+            if (cursor + length > end) throw new RangeError('flv-script-size');
+            const previous = cursor;
+            cursor += length;
+            return previous;
+          };
+          const string = (length) => {
+            const at = take(length);
+            return decoder.decode(bytes.subarray(at, at + length));
+          };
+          const dimensions = {};
+          function value(depth, collect = false) {
+            if (depth > 8 || --budget < 0) throw new RangeError('flv-script-depth');
+            const type = bytes[take(1)];
+            if (type === 0) return view.getFloat64(take(8));
+            if (type === 1) { take(1); return; }
+            if (type === 2) return string(view.getUint16(take(2)));
+            if (type === 5 || type === 6) return;
+            if (type === 7) { take(2); return; }
+            if (type === 11) { take(10); return; }
+            if (type === 12) { take(view.getUint32(take(4))); return; }
+            if (type === 10) {
+              const count = view.getUint32(take(4));
+              if (count > budget) throw new RangeError('flv-script-array');
+              for (let index = 0; index < count; index += 1) value(depth + 1);
+              return;
+            }
+            if (type !== 3 && type !== 8) throw new RangeError('flv-script-type');
+            if (type === 8) take(4);
+            for (;;) {
+              const length = view.getUint16(take(2));
+              if (length === 0 && cursor < end && bytes[cursor] === 9) {
+                take(1);
+                return;
+              }
+              const key = string(length);
+              const entry = value(depth + 1);
+              if (collect && (key === 'width' || key === 'height') &&
+                  Number.isInteger(entry) && entry > 0 && entry <= 32768) dimensions[key] = entry;
+            }
+          }
+          try {
+            const name = value(0);
+            const event = name === '@setDataFrame' ? value(0) : name;
+            if (event !== 'onMetaData') return null;
+            value(0, true);
+            return dimensions.width && dimensions.height ? dimensions : null;
+          } catch {
+            return null;
+          }
+        };
+
+        while (size < limit && tagCount < 512) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          const chunk = value.subarray(0, limit - size);
+          bytes.set(chunk, size);
+          size += chunk.byteLength;
+          if (!tagOffset) {
+            if (size < 9) continue;
+            if (bytes[0] !== 0x46 || bytes[1] !== 0x4c || bytes[2] !== 0x56 || bytes[3] !== 1) return unavailable;
+            const headerLength = view.getUint32(5);
+            if (headerLength < 9 || headerLength > limit - 15) return unavailable;
+            tagOffset = headerLength + 4;
+          }
+          while (tagOffset + 11 <= size && tagCount < 512) {
+            const start = tagOffset + 11;
+            const tagLength = (bytes[tagOffset + 1] << 16) | (bytes[tagOffset + 2] << 8) | bytes[tagOffset + 3];
+            const end = start + tagLength;
+            if (end > limit) return unavailable;
+            if (end > size) break;
+            if (bytes[tagOffset] === 18) {
+              const dimensions = readScript(start, end);
+              if (dimensions) return { ok: true, ...dimensions };
+            }
+            tagOffset = end + 4;
+            tagCount += 1;
+          }
+        }
+        return unavailable;
+      } catch {
+        return unavailable;
+      } finally {
+        clearTimeout(timer);
+        controller.abort();
+        if (reader) { try { void reader.cancel().catch(() => {}); } catch {} }
+      }
+    }
+    if (message.probeFlv === true) {
+      void probeFlvDimensions().then(sendResponse);
+      return true;
+    }
+
     const mediaEl = document.createElement(message.kind === 'audio' ? 'audio' : 'video');
     let settled = false;
     let xhr = null;
@@ -545,6 +664,54 @@
         if (reader) { try { void reader.cancel().catch(() => {}); } catch {} }
       }
     }
+    async function probeBilibiliLiveVariant(variantUrls, playlistUrl, parseMp4) {
+      // Some Bilibili live masters contain a single CDN handoff without a
+      // RESOLUTION attribute. Do not guess a rendition or follow arbitrary hosts.
+      if (globalThis.location?.hostname !== 'live.bilibili.com' || variantUrls.length !== 1) return {};
+      const isBilibiliCDN = (host) => /(?:^|\.)bilivideo\.(?:com|cn)$/i.test(host);
+      const readLimit = 64 * 1024;
+      let controller;
+      let timer;
+      let reader;
+      try {
+        const playlist = new URL(playlistUrl);
+        const variant = new URL(variantUrls[0], playlist);
+        if (playlist.protocol !== 'https:' || playlist.port || !isBilibiliCDN(playlist.hostname) ||
+            variant.protocol !== 'https:' || variant.username || variant.password || variant.port ||
+            !(isBilibiliCDN(variant.hostname) || /\.v\.smtcdns\.net$/i.test(variant.hostname)) ||
+            variant.href === playlist.href) return {};
+        controller = new AbortController();
+        timer = setTimeout(() => controller.abort(), 2200);
+        const response = await fetch(variant.href, {
+          headers: { Range: 'bytes=0-' + (readLimit - 1) },
+          credentials: 'omit', redirect: 'error', signal: controller.signal,
+        });
+        if (!response.ok || !response.body?.getReader) return {};
+        reader = response.body.getReader();
+        const bytes = new Uint8Array(readLimit);
+        let size = 0;
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (size + value.byteLength > readLimit) return {};
+          bytes.set(value, size);
+          size += value.byteLength;
+        }
+        const manifest = new TextDecoder().decode(bytes.subarray(0, size));
+        if (!/^\s*#EXTM3U\b/i.test(manifest) || !/^#EXTINF:/mi.test(manifest) ||
+            /^#EXT-X-(?:STREAM-INF:|ENDLIST\s*$|PLAYLIST-TYPE\s*:\s*VOD\s*$)/mi.test(manifest)) return {};
+        clearTimeout(timer);
+        const dimensions = await probeHlsInitDimensions(
+          manifest.split(/\r?\n/).map((line) => line.trim()), variant.href, parseMp4);
+        return { isLive: true, duration: 0, ...dimensions };
+      } catch {
+        return {};
+      } finally {
+        clearTimeout(timer);
+        controller?.abort();
+        if (reader) { try { void reader.cancel().catch(() => {}); } catch {} }
+      }
+    }
     const parseHlsManifestMetadata = (buffer) => {
       let manifest = '';
       try {
@@ -559,7 +726,7 @@
         if (!/^#EXT-X-STREAM-INF:/i.test(lines[index])) continue;
         const relativeUrl = lines.slice(index + 1).find((line) => line && !line.startsWith('#'));
         if (!relativeUrl) continue;
-        try { variantUrls.push(new URL(relativeUrl, resourceUrl).href); } catch {}
+        try { variantUrls.push(new URL(relativeUrl, xhr.responseURL || resourceUrl).href); } catch {}
       }
       const resolutions = Array.from(manifest.matchAll(/\bRESOLUTION\s*=\s*(\d+)x(\d+)/gi))
         .map((match) => ({ width: Number(match[1]) || 0, height: Number(match[2]) || 0 }))
@@ -707,6 +874,9 @@
           if (hlsMetadata.initLines) {
             void probeHlsInitDimensions(hlsMetadata.initLines, xhr.responseURL || resourceUrl, parseMp4Metadata)
               .then((dimensions) => finish({ ...hlsFallback, ...dimensions }));
+          } else if (!hlsMetadata.width && hlsMetadata.variantUrls.length === 1) {
+            void probeBilibiliLiveVariant(hlsMetadata.variantUrls, xhr.responseURL || resourceUrl, parseMp4Metadata)
+              .then((metadata) => finish({ ...hlsFallback, ...metadata }));
           } else {
             finish(hlsFallback);
           }

@@ -8070,3 +8070,39 @@ test('a failed automatic FluxDown handoff keeps the cancelled download available
   const after = await invokeBackgroundMessage(background, { type: 'GET_STATE' });
   assert.equal(Object.keys(after.pending).length, 0);
 });
+
+test('Douyin live FLV publishes declared dimensions without requesting the stream again', async () => {
+  const background = loadBackgroundRuntime({ mediaSniffingEnabled: true });
+  const manager = background.__backgroundTestHooks.mediaManager;
+  const query = '?biz_protocol=flv&biz_resolution=1088x1920';
+  const relay = 'https://edge.v.smtcdns.net/pull-flv-t11.douyincdn.com/stage/stream-123.flv';
+  const direct = 'https://pull-flv-t11.douyincdn.com/stage/stream-123.flv';
+  const cases = [
+    ['https://www.douyin.com/', '', relay + query, true],
+    ['https://live.douyin.com/123', '', direct + query, true],
+    ['https://example.com/', 'https://live.douyin.com', relay + query, true],
+    ['https://example.com/', '', relay + query, false],
+    ['https://www.douyin.com/', '', 'https://edge.v.smtcdns.net/stage/stream-123.flv' + query, false],
+    ['https://www.douyin.com/', '', relay + query + '&biz_resolution=640x360', false],
+    ['https://www.douyin.com/', '', relay + '?biz_protocol=flv&biz_resolution=99999x1920', false],
+    ['https://www.douyin.com/', '', 'https://edge.v.smtcdns.net/pull-flv-t11.douyincdn.com.evil.test/stage/stream-123.flv' + query, false],
+  ];
+  for (let i = 0; i < cases.length; i++) {
+    const [pageUrl, initiator, url, expected] = cases[i];
+    const tabId = 200 + i;
+    await manager.handleMediaResponse({
+      requestId: String(tabId), tabId, frameId: 0, url, initiator,
+      statusCode: 200, responseHeaders: [{ name: 'content-type', value: 'video/x-flv' }],
+    }, { url: pageUrl, title: 'Live' });
+    const [item] = manager.getState().media[tabId];
+    assert.equal(item.resourceUrl, url);
+    if (expected) {
+      assert.deepEqual([item.width, item.height, item.isLive, item.metadataProbed, item.metadataFailed],
+        [1088, 1920, true, true, false]);
+    } else {
+      assert.equal(item.width, undefined);
+      assert.equal(item.metadataProbed, undefined);
+    }
+    assert.equal(item.metadataPending, false);
+  }
+});

@@ -37,14 +37,20 @@ function fmt(bytes) {
   return (bytes / Math.pow(1024, i)).toFixed(i > 0 ? 1 : 0) + ' ' + u[i];
 }
 
+function isLivePreview(media) {
+  return media.isLive === true || globalThis.PopupUI?.mediaDisplayKind(media) === 'live';
+}
+
 function mediaKindText(media) {
+  if (isLivePreview(media)) return t('mediaKindLive', undefined, '直播');
   return media.kind === 'audio'
     ? t('mediaKindAudio', undefined, '音频')
     : t('mediaKindVideo', undefined, '视频');
 }
 
 function buildSubtitle(media) {
-  const parts = [mediaKindText(media), fmt(media.size)];
+  const parts = [mediaKindText(media)];
+  if (!isLivePreview(media)) parts.push(fmt(media.size));
   if (media.kind === 'video' && media.width && media.height) parts.push(`${media.width}×${media.height}`);
   if (media.mime) parts.push(media.mime);
   return parts.filter(Boolean).join(' · ');
@@ -584,8 +590,8 @@ function renderMedia(media) {
   const chips = document.getElementById('metaChips');
   const chipNodes = [
     createTextElement('span', 'chip kind', mediaKindText(media)),
-    createTextElement('span', 'chip', fmt(media.size)),
   ];
+  if (!isLivePreview(media)) chipNodes.push(createTextElement('span', 'chip', fmt(media.size)));
   if (media.kind === 'video' && media.width && media.height) {
     chipNodes.push(createTextElement('span', 'chip', `${media.width}×${media.height}`));
   }
@@ -656,6 +662,11 @@ function renderMedia(media) {
   const result = await getMediaItem(id);
   if (!result.ok || !result.media) {
     setStatus(result.error || t('mediaExpired', undefined, '媒体资源不存在或已过期。'), 'fail');
+    return;
+  }
+  if (globalThis.PopupUI?.isFlvMedia(result.media)) {
+    renderMedia(result.media);
+    setStatus(t('flvPreviewUnsupportedDetail', undefined, 'FLV 暂不支持预览，可发送到下载器。'));
     return;
   }
   const tabId = await getCurrentTabId();
