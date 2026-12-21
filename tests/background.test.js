@@ -8426,3 +8426,99 @@ test('X HLS merges child duration without exposing a second card or lowering res
   assert.equal(media[0].height, 720);
   assert.equal(media[0].duration, 17.066);
 });
+
+test('X home groups prefixless amplify_video requests and hides audio, fragments and preloads', async () => {
+  const tab = { id: 12, windowId: 3, url: 'https://x.com/home' };
+  const background = loadBackgroundRuntime({ mediaSniffingEnabled: true, __tabsById: { 12: tab } });
+  const id = '2134644968153399296';
+  const next = '2134639185491550210';
+  const base = 'https://video.twimg.com/amplify_video/' + id + '/';
+  const master = base + 'pl/JJndCSapn1jhDwjY.m3u8?tag=14';
+  const preload = base.replace(id, next) + 'pl/3yMK3LJ3K_mIX0Uc.m3u8?tag=29';
+  const update = (revision, videos, unidentified = false) => invokeBackgroundMessage(background,
+    { type: 'MEDIA_PLAYER_UPDATE', adapter: 'twitter', revision, videos, unidentified, pageUrl: tab.url }, { tab, frameId: 0 });
+  const items = async () => (await invokeBackgroundMessage(background, { type: 'GET_STATE' })).media[12] || [];
+  await update(1, [], true);
+  for (const url of [master, base + 'pl/avc1/720x720/7ulyhccL5j1npqta.m3u8',
+    base + 'pl/mp4a/128000/2ixWGm68mhOHEivK.m3u8', base + 'vid/avc1/0/0/720x720/7L1OtPA5ZI9vs4QT.mp4',
+    base + 'aud/mp4a/0/0/128000/WbGdNr_GPqnu4QSM.mp4', base + 'vid/avc1/0/3000/720x720/5MlK7hlEviPADv9u.m4s',
+    base + 'aud/mp4a/0/3000/128000/gjPLxPGyIdTDGPf3.m4s']) {
+    await invokeResponseHeaders(background, { tabId: 12, frameId: 0, url, statusCode: 200,
+      responseHeaders: [{ name: 'content-type', value: url.includes('m3u8') ? 'application/vnd.apple.mpegurl' : 'video/mp4' }] });
+  }
+  assert.equal((await items()).length, 1);
+  await invokeResponseHeaders(background, { tabId: 12, frameId: 0, url: preload, statusCode: 200,
+    responseHeaders: [{ name: 'content-type', value: 'application/vnd.apple.mpegurl' }] });
+  assert.equal((await items()).length, 1);
+  assert.equal((await items())[0].resourceUrl, master);
+  await update(2, [{ id, duration: 6.933 }]);
+  assert.equal((await items())[0].duration, 6.933);
+  await update(3, [{ id: next }]);
+  assert.equal((await items())[0].resourceUrl, preload);
+});
+
+test('X home probes only the selected full MP4 and keeps its total size across popup sync', async () => {
+  const calls = [];
+  const background = loadBackgroundRuntime({ mediaSniffingEnabled: true }, {
+    async fetch(url, options) {
+      calls.push([url, options.headers.Range, options.credentials, options.redirect]);
+      const headers = { 'content-type': 'video/mp4', 'content-length': '1', 'content-range': 'bytes 0-0/25544027' };
+      return { ok: true, status: 206, headers: { get: name => headers[name] } };
+    },
+  });
+  const manager = background.__backgroundTestHooks.mediaManager;
+  const id = '2134852167928524800';
+  const url = 'https://video.twimg.com/amplify_video/' + id + '/vid/avc1/2160x3840/zLr2_DDQq-f8TSIz.mp4?tag=29';
+  const tab = { id: 12, url: 'https://x.com/home' };
+  const update = (revision, videos) => manager.updatePlayer({ tab, frameId: 0 },
+    { adapter: 'twitter', revision, videos, pageUrl: tab.url }, true);
+  const videos = [{ id, urls: [url, url.replace('2160x3840', '720x1280'), url.replace('avc1/', 'avc1/0/0/'),
+    url.replace('video.twimg.com', 'example.org')] }];
+  update(1, [{ id: '456', urls: [url.replace(id, '456')] }]);
+  update(2, videos);
+  update(3, videos);
+  await new Promise(resolve => setTimeout(resolve, 250));
+  update(4, videos);
+  assert.deepEqual(calls, [[url, 'bytes=0-0', 'omit', 'error']]);
+  assert.equal(manager.getState().media[12][0].size, 25544027);
+});
+
+test('X cancels in-flight size probes on feed changes and pause, then resumes safely', async () => {
+  const timers = [];
+  const requests = [];
+  const background = loadBackgroundRuntime({ mediaSniffingEnabled: true }, {
+    setTimeout(fn, ms) {
+      if (ms !== 180) return setTimeout(fn, ms);
+      timers.push(fn);
+      return timers.length;
+    },
+    fetch(url, { signal }) {
+      return new Promise(resolve => requests.push({ signal, finish(size) {
+        resolve({ ok: true, status: 206, headers: { get: key => key === 'content-range' ? 'bytes 0-0/' + size : '' } });
+      } }));
+    },
+  });
+  const manager = background.__backgroundTestHooks.mediaManager;
+  const tab = { id: 12, url: 'https://x.com/home' };
+  function select(id, revision) {
+    const url = 'https://video.twimg.com/amplify_video/' + id + '/vid/avc1/720x720/file.mp4';
+    manager.updatePlayer({ tab, frameId: 0 }, { adapter: 'twitter', revision, pageUrl: tab.url,
+      videos: [{ id, urls: [url] }] }, true);
+  }
+  select('123', 1);
+  const first = timers.shift()();
+  select('456', 2);
+  assert.equal(requests[0].signal.aborted, true);
+  const second = timers.shift()();
+  manager.pauseSniffing(tab.id);
+  assert.equal(requests[1].signal.aborted, true);
+  manager.resumeSniffing(tab.id);
+  const resumed = timers.shift()();
+  requests[0].finish(100);
+  requests[1].finish(200);
+  await Promise.all([first, second]);
+  assert.equal(manager.getState().media[12][0].size, 0);
+  requests[2].finish(300);
+  await resumed;
+  assert.equal(manager.getState().media[12][0].size, 300);
+});

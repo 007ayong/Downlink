@@ -7,8 +7,8 @@
 `lib/media-adapters.js` 按注册顺序调用 `matchesPage(pageUrl)`，只选第一个命中的顶层站点。没有命中时，允许通过 `matchesSource(details)` 为嵌入式媒体补充元数据。嵌入式匹配只提供 `metadata`，不能接管整个标签页的列表。
 
 - `lib/media-douyin.js` 从直播 FLV 直链提取分辨率，不创建播放器会话。
-- `lib/media-twitter.js` 在 X 和 Twitter 顶层页面按视频 ID 归组。只把已识别的完整 MP4 直链作为画质候选，按像素数选最高档，缺少直链时保留 HLS 主清单。播放初始化文件也可能以 MP4 结尾，带时间区间的路径不能作为完整视频。
-- `lib/twitter-player.js` 观察页面自身的 GraphQL 响应，不主动调用接口。`lib/twitter-content.js` 按封面与视频 ID 匹配可见播放器，优先正在播放的推文，最多保留同帖四个视频。播放器无法识别时回退到已捕获的分组列表，可能包含预加载视频。
+- `lib/media-twitter.js` 在 X 和 Twitter 顶层页面按视频 ID 归组。只把已识别的完整 MP4 直链作为画质候选，按像素数选最高档，缺少直链时保留 HLS 主清单。仅对当前推文选中且大小未知的完整 MP4 发起单字节探测，必要时使用 HEAD。切换视频或暂停时取消探测。播放初始化文件也可能以 MP4 结尾，带时间区间的路径不能作为完整视频。
+- `lib/twitter-player.js` 观察页面自身的 GraphQL 响应，不主动调用接口。`lib/twitter-content.js` 按封面与视频 ID 匹配可见播放器，优先正在播放的推文，最多保留同帖四个视频。无法从封面识别视频时，优先显示最近请求视频分片的资源。缺少可匹配的分片时回退到分组列表，可能包含预加载视频。
 - `lib/media-instagram.js` 处理字节分片、音轨识别、当前 Reel 的选择、命名和恢复。后台最多保留 300 个媒体资源，保护正在显示的轨道，优先淘汰最久未使用的其他资源。
 - `lib/instagram-player.js` 在页面环境读取清单。`lib/instagram-content.js` 在隔离环境维护最多 150 条帖子索引，向后台发送当前播放器信息。只有 Instagram 顶层页面加载这两个脚本。
 

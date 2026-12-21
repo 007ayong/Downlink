@@ -26,7 +26,7 @@
       const raw = script.textContent;
       if (!raw.includes('video.twimg.com')) continue;
       const text = raw.replace(/\\+(?:u002[fF]|\/)/g, '/').replace(/\\+u0026/g, '&').replace(/\\+u003[dD]/g, '=');
-      const pattern = /https:\/\/video\.twimg\.com\/(?:ext_tw_video|amplify_video)\/(\d{1,22})\/(?:pu|pr)\/vid\/(?:avc1\/)?\d+x\d+\/[\w-]+\.mp4(?:\?[^"'\\\s<>]*)?/g;
+      const pattern = /https:\/\/video\.twimg\.com\/(?:ext_tw_video|amplify_video)\/(\d{1,22})\/(?:(?:pu|pr)\/)?vid\/(?:avc1\/)?\d+x\d+\/[\w-]+\.mp4(?:\?[^"'\\\s<>]*)?/g;
       for (const [url, id] of text.matchAll(pattern)) {
         if (url.length > 8192 || (!groups.has(id) && groups.size >= 150)) continue;
         if (!groups.has(id)) groups.set(id, new Set(index.get(id)?.urls || []));
