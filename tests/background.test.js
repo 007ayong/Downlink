@@ -8368,7 +8368,7 @@ test('X page observer associates GraphQL variants with the visible tweet only', 
       clone: () => ({ json: async () => ({ data: [{ media_url_https: poster, video_info: { variants: [{ url }] } }] }) }),
     }) },
     location: new URL('https://x.com/test/status/1'), innerWidth: 800, innerHeight: 600,
-    MutationObserver: class { observe() {} }, XMLHttpRequest: class {}, CustomEvent, setTimeout, clearTimeout,
+    AbortController, MutationObserver: class { observe() {} }, XMLHttpRequest: class {}, CustomEvent, setTimeout, clearTimeout,
     chrome: { runtime: { sendMessage: async msg => sent.push(msg), onMessage: { addListener(fn) { sync = fn; } } } },
   });
   for (const name of ['twitter-content', 'twitter-player']) {
@@ -8521,4 +8521,67 @@ test('X cancels in-flight size probes on feed changes and pause, then resumes sa
   requests[2].finish(300);
   await resumed;
   assert.equal(manager.getState().media[12][0].size, 300);
+});
+
+test('X observer retries transient message failures and stops after synchronous context invalidation', async () => {
+  const document = new EventTarget();
+  document.querySelectorAll = () => [];
+  let calls = 0, disconnected = false, run;
+  const runtime = {
+    id: 'test', onMessage: { addListener() {} },
+    sendMessage() {
+      calls++;
+      if (calls === 1) return Promise.reject(new Error('Receiving end does not exist'));
+      throw new Error('Extension context invalidated.');
+    },
+  };
+  const context = vm.createContext({
+    document, window: new EventTarget(), chrome: { runtime }, location: new URL('https://x.com/home'),
+    AbortController, MutationObserver: class { observe() {} disconnect() { disconnected = true; } },
+    setTimeout(fn) { run = fn; }, clearTimeout() {},
+  });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../lib/twitter-content.js'), 'utf8'), context);
+  await new Promise(resolve => setImmediate(resolve));
+  context.window.dispatchEvent(new Event('scroll'));
+  run();
+  assert.equal(calls, 2);
+  assert.equal(disconnected, true);
+  run = null;
+  context.window.dispatchEvent(new Event('scroll'));
+  assert.equal(run, null);
+});
+
+test('X observer ignores stale failures and cancels pending updates on async invalidation', async () => {
+  const document = new EventTarget();
+  document.querySelectorAll = () => [];
+  let sync, pending, scheduled, calls = 0;
+  const runtime = {
+    id: 'test', onMessage: { addListener(fn) { sync = fn; } },
+    sendMessage() {
+      calls++;
+      if (calls === 2) return Promise.resolve();
+      return new Promise((_, reject) => { pending = reject; });
+    },
+  };
+  const context = vm.createContext({
+    document, window: new EventTarget(), chrome: { runtime }, location: new URL('https://x.com/home'),
+    AbortController, MutationObserver: class { observe() {} disconnect() {} },
+    setTimeout(fn) { scheduled = fn; return 1; }, clearTimeout() { scheduled = null; },
+  });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../lib/twitter-content.js'), 'utf8'), context);
+  sync({ type: 'SYNC_MEDIA_PLAYER' }, {}, () => {});
+  pending(new Error('Receiving end does not exist'));
+  await new Promise(resolve => setImmediate(resolve));
+  context.window.dispatchEvent(new Event('scroll'));
+  scheduled();
+  assert.equal(calls, 2);
+  sync({ type: 'SYNC_MEDIA_PLAYER' }, {}, () => {});
+  context.window.dispatchEvent(new Event('resize'));
+  assert.equal(typeof scheduled, 'function');
+  pending(new Error('Extension context invalidated.'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(scheduled, null);
+  document.dispatchEvent(new Event('DOMContentLoaded'));
+  assert.equal(scheduled, null);
+  assert.equal(calls, 3);
 });

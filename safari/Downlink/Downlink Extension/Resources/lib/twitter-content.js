@@ -1,6 +1,23 @@
 ﻿(function watchTwitter() {
   const index = new Map();
   let previous, timer, revision = 0;
+  const lifecycle = new AbortController();
+  const { signal } = lifecycle;
+  async function sendUpdate(message) {
+    try {
+      // Reloading the extension can make sendMessage throw before it returns a Promise.
+      await chrome.runtime.sendMessage(message);
+    } catch (error) {
+      if (/extension context invalidated/i.test(error?.message || '') || !globalThis.chrome?.runtime?.id) {
+        lifecycle.abort();
+        observer.disconnect();
+        clearTimeout(timer);
+        index.clear();
+      } else if (message.revision === revision) {
+        previous = undefined;
+      }
+    }
+  }
   document.addEventListener('downlink-x-video', event => {
     try {
       if (typeof event.detail !== 'string' || event.detail.length > 210000) return;
@@ -17,7 +34,7 @@
       }
       schedule();
     } catch {}
-  });
+  }, { signal });
   // Direct visits may hydrate the thread without a TweetDetail request.
   // Read only CDN candidates from inline text, never execute page scripts.
   document.addEventListener('DOMContentLoaded', () => {
@@ -39,8 +56,9 @@
       if (index.size > 300) index.delete(index.keys().next().value);
     }
     schedule();
-  }, { once: true });
+  }, { once: true, signal });
   function update(force = false, newDocument = false) {
+    if (signal.aborted) return;
     let current, best = 0;
     for (const video of document.querySelectorAll('video')) {
       const r = video.getBoundingClientRect();
@@ -73,23 +91,24 @@
     const state = JSON.stringify([location.href, videos, unidentified]);
     if (!force && previous === state) return;
     previous = state;
-    chrome.runtime.sendMessage({ type: 'MEDIA_PLAYER_UPDATE', adapter: 'twitter', newDocument,
-      revision: ++revision, videos, unidentified, pageUrl: location.href }).catch(() => { previous = undefined; });
+    void sendUpdate({ type: 'MEDIA_PLAYER_UPDATE', adapter: 'twitter', newDocument,
+      revision: ++revision, videos, unidentified, pageUrl: location.href });
   }
   function schedule() {
     clearTimeout(timer);
     timer = setTimeout(update, 100);
   }
   for (const name of ['scroll', 'playing', 'loadedmetadata', 'durationchange', 'pageshow', 'popstate', 'resize']) {
-    window.addEventListener(name, schedule, true);
+    window.addEventListener(name, schedule, { capture: true, signal });
   }
-  window.navigation?.addEventListener('currententrychange', schedule);
+  window.navigation?.addEventListener('currententrychange', schedule, { signal });
   chrome.runtime.onMessage.addListener((message, sender, respond) => {
     if (message?.type !== 'SYNC_MEDIA_PLAYER') return;
     update(true);
     respond({ ok: true });
   });
-  new MutationObserver(schedule).observe(document, {
+  const observer = new MutationObserver(schedule);
+  observer.observe(document, {
     subtree: true, attributes: true, attributeFilter: ['poster'],
   });
   update(true, true);
