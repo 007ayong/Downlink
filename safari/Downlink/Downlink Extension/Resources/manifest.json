@@ -58,6 +58,7 @@
       "lib/media-adapters.js",
       "lib/media-instagram.js",
       "lib/media-douyin.js",
+      "lib/media-twitter.js",
       "lib/background-media.js",
       "lib/motrix-client.js",
       "lib/background-motrix.js",
@@ -75,6 +76,17 @@
     }
   },
   "content_scripts": [
+    {
+      "matches": ["https://*.x.com/*", "https://*.twitter.com/*"],
+      "js": ["lib/twitter-content.js"],
+      "run_at": "document_start"
+    },
+    {
+      "matches": ["https://*.x.com/*", "https://*.twitter.com/*"],
+      "js": ["lib/twitter-player.js"],
+      "world": "MAIN",
+      "run_at": "document_start"
+    },
     {
       "matches": ["https://*.instagram.com/*"],
       "js": ["lib/instagram-content.js"],

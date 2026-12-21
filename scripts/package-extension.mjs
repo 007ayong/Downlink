@@ -124,6 +124,7 @@ function manifestForTarget(baseManifest, buildTarget) {
         'lib/media-adapters.js',
         'lib/media-instagram.js',
         'lib/media-douyin.js',
+        'lib/media-twitter.js',
         'lib/background-media.js',
         'lib/motrix-client.js',
         'lib/background-motrix.js',

@@ -6973,7 +6973,7 @@ test('media sniffing blacklist matches configured domains and subdomains only', 
   assert.equal(state.media[13].length, 1);
 });
 
-test('default media sniffing blacklist includes x.com and youtube.com', async () => {
+test('default media sniffing blacklist allows X and blocks YouTube', async () => {
   const background = loadBackgroundRuntime({
     autoCapture: true,
     mediaSniffingEnabled: true,
@@ -6991,8 +6991,8 @@ test('default media sniffing blacklist includes x.com and youtube.com', async ()
   });
 
   const state = await invokeBackgroundMessage(background, { type: 'GET_STATE' });
-  assert.equal(state.config.mediaSniffingBlacklist, 'x.com,youtube.com');
-  assert.equal(state.media[12], undefined);
+  assert.equal(state.config.mediaSniffingBlacklist, 'youtube.com');
+  assert.equal(state.media[12].length, 1);
 });
 
 test('default download interception blacklist includes web.telegram.org and skips browser download capture', async () => {
@@ -8308,4 +8308,121 @@ test('player adapters isolate tabs, pin current media and evict the least recent
   await capture(330, 'normal', 'https://other.example/');
   assert.deepEqual(Array.from(manager.getState().media[330], item => item.resourceUrl), [url('normal')]);
   assert.equal(runtime.MediaAdapters.forResponse('https://other.example/', { initiator: pageUrl }).createSession, undefined);
+});
+
+test('X groups observed CDN playlists, rejects init MP4 and selects current full videos', async () => {
+  const tab = { id: 12, windowId: 3, url: 'https://x.com/OpenAI/status/1758192957386342435' };
+  const background = loadBackgroundRuntime({ mediaSniffingEnabled: true, __tabsById: { 12: tab } });
+  const id = '1758190624732512256';
+  const base = 'https://video.twimg.com/ext_tw_video/' + id + '/pu/';
+  const master = base + 'pl/R3gIBdCX6MOjfGut.m3u8?tag=12';
+  const high = base + 'vid/avc1/1280x720/UkX1I85YBuFLY26w.mp4?tag=12';
+  const low = base + 'vid/avc1/480x270/z3m-tFHdPpaQ-C1B.mp4?tag=12';
+  const update = (revision, videos) => invokeBackgroundMessage(background,
+    { type: 'MEDIA_PLAYER_UPDATE', adapter: 'twitter', revision, videos, pageUrl: tab.url }, { tab, frameId: 0 });
+  const items = async () => (await invokeBackgroundMessage(background, { type: 'GET_STATE' })).media[12] || [];
+  await update(1, [{ id }]);
+  for (const url of [master, base + 'pl/avc1/1280x720/-hFv4aF2MJ118yfQ.m3u8',
+    base + 'vid/avc1/0/0/1280x720/iDM8TdfU9JCT7xca.mp4', base + 'vid/avc1/0/3000/1280x720/iWUyDWArEGywIDJ-.m4s']) {
+    await invokeResponseHeaders(background, { tabId: 12, frameId: 0, url, statusCode: 200,
+      responseHeaders: [{ name: 'content-type', value: url.includes('m3u8') ? 'application/vnd.apple.mpegurl' : 'video/mp4' }] });
+  }
+  assert.equal((await items()).length, 1);
+  assert.equal((await items())[0].resourceUrl, master);
+  await update(2, [{ id, duration: 17.066 }]);
+  assert.equal((await items())[0].duration, 17.066);
+  await update(3, [{ id, duration: 17.066, urls: [low, high, high.replace('video.twimg.com', 'example.org')], title: 'OpenAI - sample - 1' },
+    { id: '456', urls: [low.replace(id, '456')] }]);
+  const selected = await items();
+  assert.equal(selected.length, 2);
+  assert.equal(selected.find(item => item.resourceUrl === high).width, 1280);
+  assert.equal(selected.find(item => item.resourceUrl === high).duration, 17.066);
+  assert.equal(selected.find(item => item.resourceUrl !== high).duration, undefined);
+  await update(5, []);
+  await invokeResponseHeaders(background, { tabId: 12, frameId: 0, statusCode: 200,
+    url: 'https://video.twimg.com/tweet_video/preview.mp4',
+    responseHeaders: [{ name: 'content-type', value: 'video/mp4' }] });
+  await update(4, [{ id }]);
+  assert.equal((await items()).length, 0);
+});
+
+test('X migrates only the legacy default and respects explicit exclusions', () => {
+  const { resolveMediaSniffingBlacklist: resolve } = require('../lib/config-defaults.js');
+  assert.equal(resolve('x.com,youtube.com'), 'youtube.com');
+  assert.equal(resolve('x.com,example.org'), 'x.com,example.org');
+  assert.equal(resolve('youtube.com,x.com', { added: ['x.com'], removed: [] }), 'youtube.com,x.com');
+});
+
+test('X page observer associates GraphQL variants with the visible tweet only', async () => {
+  const events = new EventTarget();
+  const sent = [];
+  const poster = 'https://pbs.twimg.com/ext_tw_video_thumb/123/pu/img/a.jpg';
+  const url = 'https://video.twimg.com/ext_tw_video/123/pu/vid/avc1/1280x720/abc.mp4?tag=12';
+  const video = { poster, duration: Infinity, paused: false, getBoundingClientRect: () => ({ left: 0, top: 0, right: 300, bottom: 200 }),
+    closest: () => ({ querySelectorAll: () => [video], querySelector: () => null }) };
+  events.querySelectorAll = () => [video];
+  let sync;
+  const context = vm.createContext({
+    document: events, window: { addEventListener: events.addEventListener.bind(events), fetch: async () => ({
+      url: 'https://x.com/i/api/graphql/hash/TweetDetail',
+      clone: () => ({ json: async () => ({ data: [{ media_url_https: poster, video_info: { variants: [{ url }] } }] }) }),
+    }) },
+    location: new URL('https://x.com/test/status/1'), innerWidth: 800, innerHeight: 600,
+    MutationObserver: class { observe() {} }, XMLHttpRequest: class {}, CustomEvent, setTimeout, clearTimeout,
+    chrome: { runtime: { sendMessage: async msg => sent.push(msg), onMessage: { addListener(fn) { sync = fn; } } } },
+  });
+  for (const name of ['twitter-content', 'twitter-player']) {
+    vm.runInContext(fs.readFileSync(path.join(__dirname, '../lib/' + name + '.js'), 'utf8'), context);
+  }
+  await context.window.fetch();
+  await new Promise(resolve => setImmediate(resolve));
+  sync({ type: 'SYNC_MEDIA_PLAYER' }, {}, () => {});
+  assert.equal(sent.at(-1).videos[0].urls[0], url);
+  assert.equal(sent.at(-1).videos[0].title, 'test - 123 - 1');
+  assert.equal(sent.at(-1).videos[0].duration, undefined);
+  video.duration = 17.066;
+  events.dispatchEvent(new Event('durationchange'));
+  await new Promise(resolve => setTimeout(resolve, 125));
+  assert.equal(sent.at(-1).videos[0].duration, 17.066);
+  video.closest = () => ({
+    querySelectorAll: () => [video],
+    querySelector: selector => selector.startsWith('a[href') ? { pathname: '/reply/status/2' }
+      : selector.startsWith('div[dir') ? { textContent: '视频\n  正文' } : null,
+  });
+  video.poster = poster.replace('123', '456');
+  sync({ type: 'SYNC_MEDIA_PLAYER' }, {}, () => {});
+  assert.equal(sent.at(-1).videos[0].urls, undefined);
+  assert.equal(sent.at(-1).videos[0].title, 'reply - 视频 正文 - 1');
+  const inline = url.replace('123', '456') + '&v=cfc';
+  const textContent = JSON.stringify([inline, inline, url.replace('123', '789'),
+    inline.replace('avc1/', 'avc1/0/0/')]).replaceAll('/', '\\/').replaceAll('&', '\\u0026');
+  events.querySelectorAll = selector => selector === 'video' ? [video] : [{ textContent }];
+  events.dispatchEvent(new Event('DOMContentLoaded'));
+  sync({ type: 'SYNC_MEDIA_PLAYER' }, {}, () => {});
+  assert.deepEqual([...sent.at(-1).videos[0].urls], [inline]);
+});
+
+test('X HLS merges child duration without exposing a second card or lowering resolution', async () => {
+  const base = 'https://video.twimg.com/ext_tw_video/1758190624732512256/pu/pl/';
+  const master = base + 'R3gIBdCX6MOjfGut.m3u8?tag=12';
+  const child = base + 'avc1/480x270/cQ-DYKNt2Jq-uGMw.m3u8';
+  const background = loadBackgroundRuntime({
+    __tabMessageResponse(_tabId, message) {
+      return message.resourceUrl === master
+        ? { ok: true, width: 1280, height: 720, duration: 0, variantUrls: [child] }
+        : { ok: true, duration: 17.066, isLive: false };
+    },
+  });
+  const manager = background.__backgroundTestHooks.mediaManager;
+  for (const url of [master, child]) {
+    await manager.handleMediaResponse({ url, tabId: 3, frameId: 0, statusCode: 200,
+      responseHeaders: [{ name: 'content-type', value: 'application/vnd.apple.mpegurl' }],
+    }, { url: 'https://x.com/OpenAI/status/1758192957386342435' });
+  }
+  await new Promise(resolve => setTimeout(resolve, 250));
+  const media = manager.getState().media[3];
+  assert.equal(media.length, 1);
+  assert.equal(media[0].resourceUrl, master);
+  assert.equal(media[0].height, 720);
+  assert.equal(media[0].duration, 17.066);
 });

@@ -9,7 +9,7 @@
 
     function createSettingsController({
       defaultCaptureExtensions = '',
-      defaultMediaSniffingBlacklist = 'x.com,youtube.com',
+      defaultMediaSniffingBlacklist = 'youtube.com',
       defaultDownloadInterceptionBlacklist = 'web.telegram.org',
       hideSmallDownloadSettings = false,
       getCurrentConfig,

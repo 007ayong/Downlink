@@ -39,6 +39,17 @@
   },
   "content_scripts": [
     {
+      "matches": ["https://*.x.com/*", "https://*.twitter.com/*"],
+      "js": ["lib/twitter-content.js"],
+      "run_at": "document_start"
+    },
+    {
+      "matches": ["https://*.x.com/*", "https://*.twitter.com/*"],
+      "js": ["lib/twitter-player.js"],
+      "world": "MAIN",
+      "run_at": "document_start"
+    },
+    {
       "matches": ["https://*.instagram.com/*"],
       "js": ["lib/instagram-content.js"],
       "run_at": "document_start"

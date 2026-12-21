@@ -315,7 +315,7 @@ function loadPopupRuntime(options = {}) {
   vm.runInNewContext(configDefaultsScript, context, { filename: 'lib/config-defaults.js' });
   const backgroundSharedScript = fs.readFileSync(path.join(__dirname, '..', 'lib', 'background-shared.js'), 'utf8');
   vm.runInNewContext(backgroundSharedScript, context, { filename: 'lib/background-shared.js' });
-  for (const file of ['media-adapters.js', 'media-instagram.js', 'media-douyin.js']) {
+  for (const file of ['media-adapters.js', 'media-instagram.js', 'media-douyin.js', 'media-twitter.js']) {
     vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', 'lib', file), 'utf8'), context, { filename: file });
   }
   const popupUiScript = fs.readFileSync(path.join(__dirname, '..', 'lib', 'popup-ui.js'), 'utf8');
