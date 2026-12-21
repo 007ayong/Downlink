@@ -8106,3 +8106,206 @@ test('Douyin live FLV publishes declared dimensions without requesting the strea
     assert.equal(item.metadataPending, false);
   }
 });
+
+function updateInstagramPlayer(manager, tabId, files, post = {}) {
+  const sender = { tab: { id: tabId, url: 'https://www.instagram.com/' }, frameId: 0 };
+  manager.updatePlayer(sender, { adapter: 'instagram', files, ...post }, true);
+}
+
+test('Instagram merges CDN byte slices without rewriting signed parameters or counting slice lengths', async () => {
+  const manager = loadBackgroundRuntime({ mediaSniffingEnabled: true }).__backgroundTestHooks.mediaManager;
+  updateInstagramPlayer(manager, 301, ['video.mp4']);
+  const page = 'https://www.instagram.com/reel/example/';
+  const video = 'https://scontent.cdninstagram.com/video.mp4?sig=A%2fb+~&oe=123';
+  const send = (url, range = '', pageUrl = page, statusCode = 206) => manager.handleMediaResponse({
+    tabId: 301, frameId: 0, url, statusCode, responseHeaders: [
+      { name: 'Content-Type', value: 'video/mp4' },
+      { name: 'Content-Length', value: '100' },
+      { name: 'Content-Range', value: range },
+    ],
+  }, { url: pageUrl });
+  await send(video + '&bytestart=0&byteend=99', '', page, 200);
+  assert.equal(manager.getState().media[301][0].size, 0);
+  await send(video.replace('?', '?bytestart=100&byteend=199&'), 'bytes 100-199/900');
+  await send(video + '&bytestart=200&byteend=299');
+  const items = manager.getState().media[301];
+  assert.equal(items.length, 1);
+  assert.equal(items[0].resourceUrl, video);
+  assert.equal(items[0].size, 900);
+  const shared = 'https://video.xx.fbcdn.net/clip.mp4?bytestart=0&byteend=99';
+  const unrelated = 'https://cdninstagram.com.example.org/file.mp4?bytestart=0';
+  await send(shared, '', 'https://instagram.com.example.org/');
+  await send(shared);
+  await send(unrelated);
+  for (const url of [shared, shared.split('?')[0], unrelated]) {
+    assert.ok(manager.hasMediaResource(301, url));
+  }
+});
+
+test('Instagram publishes only the active Reel and reuses its cached tracks on reverse scroll', async () => {
+  const manager = loadBackgroundRuntime({ mediaSniffingEnabled: true }).__backgroundTestHooks.mediaManager;
+  const tabId = 302;
+  const page = { url: 'https://www.instagram.com/reels/first/' };
+  const send = (file, tag) => manager.handleMediaResponse({
+    tabId, frameId: 0, statusCode: 200,
+    url: 'https://scontent.cdninstagram.com/' + file + '?efg=' +
+      Buffer.from(JSON.stringify({ vencode_tag: tag })).toString('base64url'),
+    responseHeaders: [{ name: 'content-type', value: 'video/mp4' }],
+  }, page);
+  const read = () => Array.from(manager.getState().media[tabId], item => [item.filename, item.kind]);
+  await send('high.mp4', 'dash_1080p');
+  await send('low.mp4', 'dash_360p');
+  await send('sound.mp4', 'dash_audio');
+  await send('other.mp4', 'dash_720p');
+  assert.deepEqual(read(), []);
+  const first = ['high.mp4', 'low.mp4', 'sound.mp4'];
+  updateInstagramPlayer(manager, tabId, first);
+  assert.deepEqual(read(), [['high.mp4', 'video'], ['sound.mp4', 'audio']]);
+  assert.equal(manager.getState().badgeCounts[tabId], 2);
+  updateInstagramPlayer(manager, tabId, []);
+  assert.deepEqual(read(), []);
+  updateInstagramPlayer(manager, tabId, ['other.mp4']);
+  assert.deepEqual(read(), [['other.mp4', 'video']]);
+  updateInstagramPlayer(manager, tabId, first, { username: 'example', caption: 'A/B: test', code: 'abc_123' });
+  assert.equal(read().length, 2);
+  for (const item of manager.getState().media[tabId]) {
+    assert.equal(item.trackBasename, '@example - A B test [abc_123]');
+  }
+  updateInstagramPlayer(manager, tabId, ['other.mp4'], { code: 'def-456' });
+  assert.equal(manager.getState().media[tabId][0].trackBasename, 'Instagram [def-456]');
+  manager.clearTabState(tabId);
+  assert.equal(manager.getState().media[tabId], undefined);
+});
+
+test('Instagram probes only the selected tracks, recovers evicted audio and ignores stale switches', async () => {
+  const probes = [];
+  const calls = [];
+  const base = 'https://scontent.cdninstagram.com/';
+  const background = loadBackgroundRuntime({ mediaSniffingEnabled: true }, {
+    setTimeout(fn, ms) {
+      if (ms !== 180) return setTimeout(fn, ms);
+      probes.push(fn);
+      return probes.length;
+    },
+    async fetch(url, options) {
+      calls.push([url, options.method, options.headers.Range, options.credentials, options.redirect]);
+      const head = options.method === 'HEAD';
+      const headers = { 'content-type': 'video/mp4', 'content-length': head ? '800' : '1' };
+      if (url.endsWith('video.mp4')) headers['content-range'] = 'bytes 0-0/99000';
+      return { ok: true, status: head ? 200 : 206, headers: { get: name => headers[name] } };
+    },
+  });
+  const manager = background.__backgroundTestHooks.mediaManager;
+  const tabId = 303;
+  const post = { revision: 3, code: 'now', video: base + 'video.mp4', audio: base + 'audio.mp4' };
+  const files = ['video.mp4', 'audio.mp4'];
+  updateInstagramPlayer(manager, tabId, files, post);
+  updateInstagramPlayer(manager, tabId, ['wrong.mp4'], { revision: 2, code: 'old' });
+  await manager.handleMediaResponse({
+    tabId, frameId: 0, statusCode: 206, url: post.video,
+    responseHeaders: [{ name: 'Content-Length', value: '123' }, { name: 'Content-Type', value: 'video/mp4' }],
+  }, { url: 'https://www.instagram.com/reels/now/' });
+  assert.equal(manager.getState().media[tabId][0].size, 0);
+  const flush = async () => {
+    for (const run of probes.splice(0)) run();
+    await new Promise(resolve => setImmediate(resolve));
+  };
+  await flush();
+  assert.deepEqual(calls, [
+    [post.video, 'GET', 'bytes=0-0', 'omit', 'error'],
+    [post.audio, 'GET', 'bytes=0-0', 'omit', 'error'],
+    [post.audio, 'HEAD', undefined, 'omit', 'error'],
+  ]);
+  assert.deepEqual(Array.from(manager.getState().media[tabId], item => [item.kind, item.size]),
+    [['video', 99000], ['audio', 800]]);
+  updateInstagramPlayer(manager, tabId, files, { ...post, revision: 4 });
+  await flush();
+  assert.equal(calls.length, 3);
+  manager.clearMediaResources(tabId);
+  updateInstagramPlayer(manager, tabId, files, { ...post, revision: 5 });
+  await flush();
+  assert.equal(calls.length, 3);
+  updateInstagramPlayer(manager, tabId, ['wrong.mp4'], { revision: 6, code: 'invalid', video: 'https://example.org/wrong.mp4' });
+  await flush();
+  assert.equal(calls.length, 3);
+});
+
+test('Instagram ignores late size responses from the previous Reel', async () => {
+  const requests = [];
+  const background = loadBackgroundRuntime({ mediaSniffingEnabled: true }, {
+    fetch: () => new Promise(resolve => requests.push(resolve)),
+  });
+  const manager = background.__backgroundTestHooks.mediaManager;
+  updateInstagramPlayer(manager, 304, ['old.mp4'], { code: 'old', video: 'https://video.cdninstagram.com/old.mp4' });
+  await new Promise(resolve => setTimeout(resolve, 220));
+  assert.equal(requests.length, 1);
+  updateInstagramPlayer(manager, 304, [], { code: 'new' });
+  requests[0]({ ok: true, status: 206, headers: { get: key => key === 'content-range' ? 'bytes 0-0/9876' : '' } });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(manager.hasMediaResource(304, 'https://video.cdninstagram.com/old.mp4'), false);
+  assert.equal(manager.getState().badgeCounts[304], 0);
+});
+
+test('Instagram optimizations stay off for embedded players and shared CDN URLs on other sites', async () => {
+  const background = loadBackgroundRuntime({ autoCapture: true, mediaSniffingEnabled: true });
+  const manager = background.__backgroundTestHooks.mediaManager;
+  const tab = { id: 305, url: 'https://www.facebook.com/watch/' };
+  const instagram = 'https://www.instagram.com/reels/other/';
+  const message = { type: 'MEDIA_PLAYER_UPDATE', adapter: 'instagram', code: 'other', files: [] };
+  await invokeBackgroundMessage(background, message, { tab, frameId: 7, url: instagram });
+  await invokeBackgroundMessage(background, message, { tab, frameId: 0, url: instagram });
+  for (let i = 0; i < 61; i++) {
+    await manager.handleMediaResponse({
+      tabId: tab.id, frameId: 7, initiator: instagram, documentUrl: instagram,
+      url: 'https://video.xx.fbcdn.net/clip.mp4?bytestart=' + i + '&byteend=999',
+      statusCode: 206, responseHeaders: [{ name: 'Content-Type', value: 'video/mp4' },
+        { name: 'Content-Length', value: '200' }],
+    }, tab);
+  }
+  const list = manager.getState().media[tab.id];
+  assert.equal(list.length, 60);
+  assert.ok(list.every(item => item.resourceUrl.includes('bytestart=') && item.size === 200 && !item.trackBasename));
+});
+
+test('player adapters isolate tabs, pin current media and evict the least recently used unselected item', async () => {
+  const runtime = loadBackgroundRuntime({ autoCapture: true, mediaSniffingEnabled: true });
+  const manager = runtime.__backgroundTestHooks.mediaManager;
+  const pageUrl = 'https://player.example/';
+  const url = name => 'https://cdn.example/' + name + '.mp4';
+  const select = (id, name) => invokeBackgroundMessage(runtime, {
+    type: 'MEDIA_PLAYER_UPDATE', adapter: 'fixture', name,
+  }, { tab: { id, url: pageUrl }, frameId: 0 });
+  const capture = (tabId, name, page = pageUrl) => manager.handleMediaResponse({
+    tabId, url: url(name), statusCode: 200, responseHeaders: [{ name: 'Content-Type', value: 'video/mp4' }],
+  }, { url: page });
+  runtime.MediaAdapters.register({
+    id: 'fixture', cacheLimit: 3, matchesPage: page => page === pageUrl,
+    matchesSource: details => details.initiator === pageUrl,
+    createSession({ publish }) {
+      let selected;
+      return {
+        updatePlayer({ name }) { selected = url(name); publish(); },
+        select: items => items.filter(item => item.resourceUrl === selected),
+        clear() { selected = undefined; },
+      };
+    },
+  });
+  assert.equal((await select(330, 'first')).enabled, true);
+  await select(331, 'second');
+  for (const name of ['first', 'second', 'third']) {
+    await capture(330, name);
+    await capture(331, name);
+  }
+  await select(330, 'second');
+  await select(330, 'first');
+  await capture(330, 'fourth');
+  assert.ok(manager.hasMediaResource(330, url('second')));
+  assert.equal(manager.hasMediaResource(330, url('third')), false);
+  await capture(330, 'fifth');
+  await capture(330, 'sixth');
+  assert.equal(manager.getState().media[330][0].resourceUrl, url('first'));
+  assert.equal(manager.getState().media[331][0].resourceUrl, url('second'));
+  await capture(330, 'normal', 'https://other.example/');
+  assert.deepEqual(Array.from(manager.getState().media[330], item => item.resourceUrl), [url('normal')]);
+  assert.equal(runtime.MediaAdapters.forResponse('https://other.example/', { initiator: pageUrl }).createSession, undefined);
+});

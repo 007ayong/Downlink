@@ -39,11 +39,96 @@
     let publishTimersByTab = {};
     let publishDeadlinesByTab = {};
 
+    const sessions = new Map();
+    const lastUse = new WeakMap();
+    let accessSequence = 0;
+
+    function publishSelection(tabId) {
+      const visible = publishedMedia(tabId);
+      // Returning to a cached track refreshes its eviction priority without
+      // changing detectedAt or the ordering of the generic media list.
+      const selected = new Set(visible.map(item => item.id));
+      for (const item of mediaResources[tabId] || []) {
+        if (selected.has(item.id)) lastUse.set(item, ++accessSequence);
+      }
+      mediaBadgeCounts[tabId] = visible.length;
+      updateActionBadgeForTab(tabId, visible.length, isSniffingPaused(tabId));
+      broadcastUpdate(tabId);
+    }
+
+    function sessionFor(tabId, adapter) {
+      const current = sessions.get(tabId);
+      if (current && current.adapter !== adapter) clearTabState(tabId);
+      if (!adapter?.createSession) return;
+      if (current?.adapter === adapter) return current;
+      const session = adapter.createSession({
+        paused: () => isSniffingPaused(tabId),
+        visibleMedia: () => publishedMedia(tabId),
+        publish: () => publishSelection(tabId),
+        probeSize,
+        saveTrack(track) {
+          const existing = mediaResources[tabId]?.find(item => item.resourceUrl === track.resourceUrl);
+          if (existing) existing.size = track.size;
+          else upsertMediaResource({
+            ...track, tabId, frameId: 0, headers: {},
+            id: 'media_' + tabId + '_' + hashString(track.resourceUrl),
+          });
+          publishSelection(tabId);
+        },
+      });
+      session.adapter = adapter;
+      sessions.set(tabId, session);
+      return session;
+    }
+
+    function updatePlayer(sender, message, enabled) {
+      const tabId = sender.tab?.id;
+      if (!Number.isInteger(tabId) || tabId < 0 || sender.frameId) return false;
+      const adapter = global.MediaAdapters.forPage(sender.tab.url || sender.url);
+      if (!adapter?.createSession || adapter.id !== message.adapter) return false;
+      if (sender.url && !adapter.matchesPage(sender.url)) return false;
+      if (message.newDocument) clearTabState(tabId);
+      if (!enabled) return false;
+      sessionFor(tabId, adapter).updatePlayer(message);
+      return !isSniffingPaused(tabId);
+    }
+
+    // Adapters validate their CDN and file type before requesting a size.
+    async function probeSize(resourceUrl, signal) {
+      const controller = new AbortController();
+      const cancel = () => controller.abort();
+      signal.addEventListener('abort', cancel, { once: true });
+      const timeout = setTimeout(cancel, 5000);
+      try {
+        for (const method of ['GET', 'HEAD']) {
+          if (signal.aborted) return;
+          const response = await fetch(resourceUrl, {
+            method, headers: method === 'GET' ? { Range: 'bytes=0-0' } : {},
+            credentials: 'omit', redirect: 'error', signal: controller.signal,
+          });
+          response.body?.cancel().catch(() => {});
+          const mime = (response.headers.get('content-type') || '').split(';')[0];
+          if (!response.ok) continue;
+          if (mime && !/^(video\/|audio\/|application\/octet-stream)/i.test(mime)) return;
+          const range = response.headers.get('content-range') || '';
+          const size = response.status === 206 || (response.status === 200 && range)
+            ? totalSizeFromHeaders('', range)
+            : response.status === 200 ? Number(response.headers.get('content-length')) : 0;
+          if (!Number.isSafeInteger(size) || size <= 0) continue;
+          return { size, mime };
+        }
+      } catch {
+        // Do not substitute a partial response length for the file size.
+      } finally {
+        clearTimeout(timeout);
+        signal.removeEventListener('abort', cancel);
+        controller.abort();
+      }
+    }
+
     function publishedMedia(tabId) {
-      // metadataPending describes probe work, while publishHeld is the actual
-      // visibility gate. Keeping those states separate lets a completed HLS
-      // master become visible even when one of its variants is still probing.
-      return (mediaResources[tabId] || []).filter((item) => !item.publishHeld);
+      const visible = (mediaResources[tabId] || []).filter(item => !item.publishHeld);
+      return sessions.get(tabId)?.select(visible) ?? visible;
     }
 
     function publishMediaNow(tabId, { fallback = false } = {}) {
@@ -143,6 +228,7 @@
 
     function upsertMediaResource(item) {
       if (!item || typeof item.tabId !== 'number' || item.tabId < 0 || !item.resourceUrl) return null;
+      const session = sessions.get(item.tabId);
       const list = mediaResources[item.tabId] || [];
       const idx = list.findIndex((entry) => entry.resourceUrl === item.resourceUrl);
       const filename = fallbackMediaFilename(item) || t('untitledMedia', undefined, '未命名媒体');
@@ -164,7 +250,7 @@
           if (value === undefined || value === '') continue;
           if (weakerKind && (key === 'kind' ||
               (key === 'mime' && current.mime?.startsWith(current.kind + '/')))) continue;
-          if (key === 'size' && current.size && value && value < current.size) continue;
+          if (key === 'size' && current.size && (value || session?.adapter.fullFileSizeOnly) && value < current.size) continue;
           if (current[key] !== value) {
             next[key] = value;
             changed = true;
@@ -176,9 +262,24 @@
         changed = true;
       }
 
-      mediaResources[item.tabId] = list
-        .sort((a, b) => (b.detectedAt || 0) - (a.detectedAt || 0))
-        .slice(0, MEDIA_CACHE_LIMIT);
+      if (session) lastUse.set(list[idx >= 0 ? idx : 0], ++accessSequence);
+      const limit = session?.adapter.cacheLimit ?? MEDIA_CACHE_LIMIT;
+      list.sort((a, b) => (b.detectedAt || 0) - (a.detectedAt || 0));
+      if (session && list.length > limit) {
+        const pinned = new Set(session.select(list.filter(entry => !entry.publishHeld)).map(entry => entry.id));
+        let oldest = -1;
+        let oldestTime = Infinity;
+        for (let i = list.length - 1; i >= 0; i--) {
+          const entry = list[i];
+          const time = lastUse.get(entry) ?? 0;
+          if (!pinned.has(entry.id) && time < oldestTime) {
+            oldest = i;
+            oldestTime = time;
+          }
+        }
+        if (oldest >= 0) list.splice(oldest, 1);
+      }
+      mediaResources[item.tabId] = list.slice(0, limit);
 
       const resource = mediaResources[item.tabId].find((entry) => entry.resourceUrl === item.resourceUrl) || null;
       return resource ? { resource, changed } : null;
@@ -270,6 +371,7 @@
           clearMetadataRule(item.id);
           clearHoverPreviewRule(item.id);
         }
+        sessions.get(tabId)?.clear();
         delete mediaResources[tabId];
         delete mediaBadgeCounts[tabId];
         updateActionBadgeForTab(tabId, getMediaCount(tabId), isSniffingPaused(tabId));
@@ -281,6 +383,7 @@
       for (const mediaId of Object.keys(hoverPreviewRulesByMediaId)) {
         clearHoverPreviewRule(mediaId);
       }
+      for (const session of sessions.values()) session.clear();
       mediaResources = {};
       mediaBadgeCounts = {};
       pausedTabs.clear();
@@ -562,33 +665,6 @@
       return result;
     }
 
-    function douyinLiveFlvDimensions(resourceUrl, sourceUrls) {
-      // Douyin declares the dimensions on its live FLV delivery URL. Read
-      // them on capture; a second stream request can be blocked by CORS.
-      if (!sourceUrls.some((value) => {
-        try {
-          const page = new URL(value);
-          return page.protocol === 'https:' && !page.port &&
-            ['live.douyin.com', 'www.douyin.com', 'douyin.com'].includes(page.hostname);
-        } catch { return false; }
-      })) return null;
-      try {
-        const url = new URL(resourceUrl);
-        if (url.protocol !== 'https:' || url.port || url.username || url.password) return null;
-        const direct = /(?:^|\.)douyincdn\.com$/i.test(url.hostname);
-        const proxy = /\.v\.smtcdns\.net$/i.test(url.hostname);
-        const livePath = direct ? url.pathname : proxy
-          ? /^\/pull-flv(?:-[a-z0-9-]+)?\.douyincdn\.com(\/.*)$/i.exec(url.pathname)?.[1] || ''
-          : '';
-        if (!/^\/stage\/stream-[\w-]+\.flv$/i.test(livePath) ||
-            url.searchParams.get('biz_protocol') !== 'flv') return null;
-        const values = url.searchParams.getAll('biz_resolution');
-        const match = values.length === 1 && /^([1-9]\d{0,4})x([1-9]\d{0,4})$/i.exec(values[0]);
-        if (!match || Number(match[1]) > 32768 || Number(match[2]) > 32768) return null;
-        return { width: Number(match[1]), height: Number(match[2]) };
-      } catch { return null; }
-    }
-
     async function handleMediaResponse(details, tabSnapshot) {
       if (details.tabId < 0) return;
       if (pausedTabs.has(details.tabId)) return;
@@ -610,23 +686,33 @@
       }
 
       const mime = contentType.split(';')[0].trim().toLowerCase();
-      const resourceUrl = unwrapManifestUrl(details.url, mime);
+      const observedUrl = unwrapManifestUrl(details.url, mime);
       const filename = global.BackgroundShared.sanitizeFilenamePart(
-        global.BackgroundShared.filenameFromCD(contentDisposition) || global.BackgroundShared.filenameFromUrl(resourceUrl) || ''
+        global.BackgroundShared.filenameFromCD(contentDisposition) || global.BackgroundShared.filenameFromUrl(observedUrl) || ''
       );
-      if (!global.BackgroundShared.isDirectMediaResource(resourceUrl, mime, filename)) return;
-      if (details.statusCode === 206 && hasMediaResource(details.tabId, resourceUrl)) return;
+      if (!global.BackgroundShared.isDirectMediaResource(observedUrl, mime, filename)) return;
 
       tabSnapshot ??= await getTabSnapshot(details.tabId);
       if (isBrowserExtensionUrl(tabSnapshot.url)) return;
+      const adapter = global.MediaAdapters.forResponse(tabSnapshot.url, details);
+      const session = sessionFor(details.tabId, adapter);
+      const resourceUrl = adapter?.normalizeUrl?.(observedUrl) ?? observedUrl;
+      const partial = adapter?.fullFileSizeOnly && (resourceUrl !== observedUrl || details.statusCode === 206);
+      const size = totalSizeFromHeaders(partial ? '' : contentLength, contentRange);
+      const existingMedia = (mediaResources[details.tabId] || []).find((item) => item.resourceUrl === resourceUrl);
+      if (partial) {
+        if (details.statusCode >= 300 || (existingMedia && (existingMedia.size || !size))) return;
+      } else if (details.statusCode === 206 && existingMedia) return;
       const reqHeaders = requestHeadersForResolvedResource(details, resourceUrl);
+      if (partial) {
+        for (const name of Object.keys(reqHeaders)) {
+          if (/^(range|if-range)$/i.test(name)) delete reqHeaders[name];
+        }
+      }
       const streamProtocol = global.BackgroundShared.streamProtocolOf(resourceUrl, mime, filename);
       const detectedMime = normalizeDetectedMediaMime(mime, streamProtocol);
       const detectedKind = mediaKindOf(resourceUrl, mime, filename);
-      const douyinDimensions = detectedKind === 'video' && douyinLiveFlvDimensions(resourceUrl, [
-        tabSnapshot.url, details.documentUrl, details.initiator, details.originUrl,
-      ]);
-      const existingMedia = (mediaResources[details.tabId] || []).find((item) => item.resourceUrl === resourceUrl);
+      const metadata = adapter?.metadata?.(resourceUrl, detectedKind);
       const shouldAutoProbe = streamProtocol === 'hls' && canAutoProbeMediaMetadata &&
         !existingMedia?.metadataProbed && !existingMedia?.metadataPending;
       // Once a master playlist has identified this URL as one of its variants,
@@ -645,15 +731,13 @@
         filename,
         mime: detectedMime,
         contentDisposition,
-        size: totalSizeFromHeaders(contentLength, contentRange),
+        size,
         headers: reqHeaders,
         origin: reqHeaders.origin || deriveOrigin(resourceUrl, reqHeaders.referer || ''),
         referrer: reqHeaders.referer || '',
         kind: detectedKind || (streamProtocol ? 'video' : ''),
         streamProtocol,
-        ...(douyinDimensions ? {
-          ...douyinDimensions, isLive: true, metadataFailed: false, metadataProbed: true,
-        } : {}),
+        ...metadata,
         metadataPending: shouldAutoProbe || existingMedia?.metadataPending === true,
         publishHeld: shouldAutoProbe || existingMedia?.publishHeld === true,
         detectedAt: Date.now(),
@@ -669,6 +753,7 @@
           autoProbeMedia(mediaResult.resource);
           return;
         }
+        session?.onCapture?.(mediaResult.resource);
         mediaBadgeCounts[details.tabId] = getMediaCount(details.tabId);
         updateActionBadgeForTab(details.tabId, mediaBadgeCounts[details.tabId]);
         broadcastUpdate(details.tabId);
@@ -676,6 +761,8 @@
     }
 
     function clearTabState(tabId) {
+      sessions.get(tabId)?.clear();
+      sessions.delete(tabId);
       for (const item of mediaResources[tabId] || []) {
         clearMetadataRule(item.id);
         clearHoverPreviewRule(item.id);
@@ -691,6 +778,7 @@
 
     function pauseSniffing(tabId) {
       if (typeof tabId === 'number' && tabId >= 0) {
+        sessions.get(tabId)?.pause?.();
         pausedTabs.add(tabId);
       }
     }
@@ -698,6 +786,7 @@
     function resumeSniffing(tabId) {
       if (typeof tabId === 'number' && tabId >= 0) {
         pausedTabs.delete(tabId);
+        sessions.get(tabId)?.resume?.();
       }
     }
 
@@ -800,6 +889,7 @@
       prepareMetadataRules,
       preparePreviewRule,
       resumeSniffing,
+      updatePlayer,
       upsertMediaResource,
       updateMediaMetadata,
     };

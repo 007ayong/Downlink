@@ -315,6 +315,9 @@ function loadPopupRuntime(options = {}) {
   vm.runInNewContext(configDefaultsScript, context, { filename: 'lib/config-defaults.js' });
   const backgroundSharedScript = fs.readFileSync(path.join(__dirname, '..', 'lib', 'background-shared.js'), 'utf8');
   vm.runInNewContext(backgroundSharedScript, context, { filename: 'lib/background-shared.js' });
+  for (const file of ['media-adapters.js', 'media-instagram.js', 'media-douyin.js']) {
+    vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', 'lib', file), 'utf8'), context, { filename: file });
+  }
   const popupUiScript = fs.readFileSync(path.join(__dirname, '..', 'lib', 'popup-ui.js'), 'utf8');
   vm.runInNewContext(popupUiScript, context, { filename: 'lib/popup-ui.js' });
   const downloaderPickerScript = fs.readFileSync(path.join(__dirname, '..', 'lib', 'downloader-picker.js'), 'utf8');
@@ -3070,4 +3073,16 @@ test('FLV preview is disabled in Chrome and Safari while copy and send remain en
     assert.equal(popup.chrome._createdTabs.length, 1);
     assert.match(popup.chrome._createdTabs[0].url, /id=mp4$/);
   }
+});
+
+test('Instagram names separate tracks and uses the shared post name for merged output', () => {
+  const popup = loadPopupRuntime();
+  const base = '@example - Morning [abc_123]';
+  const video = { id: 'v', kind: 'video', filename: 'v.mp4', mime: 'video/mp4', pageTitle: 'Instagram',
+    resourceUrl: 'https://scontent.cdninstagram.com/v.mp4', trackBasename: base };
+  const audio = { ...video, id: 'a', kind: 'audio', resourceUrl: 'https://scontent.cdninstagram.com/a.mp4' };
+  assert.equal(popup.getMediaDisplayFilename(video), base + ' - video');
+  assert.equal(popup.getMediaDownloadFilename(video), base + ' - video.mp4');
+  assert.equal(popup.getMediaDownloadFilename(audio), base + ' - audio.m4a');
+  assert.equal(popup.rayburstDefaultMergeBasename([video, audio]), base);
 });

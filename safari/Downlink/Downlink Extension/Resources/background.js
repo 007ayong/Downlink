@@ -70,6 +70,9 @@ if (!globalThis.ConfigDefaults || !globalThis.BackgroundShared || !globalThis.Ba
       'lib/i18n.js',
       'lib/background-shared.js',
       'lib/background-downloaders.js',
+      'lib/media-adapters.js',
+      'lib/media-instagram.js',
+      'lib/media-douyin.js',
       'lib/background-media.js',
     'lib/motrix-client.js',
     'lib/background-motrix.js'
@@ -3572,6 +3575,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         // redirects and restarting it restores capture without reloading Safari.
         await ensureSafariLocalBridge({ force: true });
         await installSafariDownloadRedirectRules({ useCachedBridge: true });
+        break;
+      }
+      case 'MEDIA_PLAYER_UPDATE': {
+        const pageUrl = sender.tab?.url || sender.url;
+        const enabled = isMediaSniffingEnabled(config) && !isMediaSniffingBlockedForUrl(pageUrl, config);
+        sendResponse({ ok: true, enabled: mediaManager.updatePlayer(sender, msg, enabled) });
         break;
       }
       case 'GET_STATE':

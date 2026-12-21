@@ -242,6 +242,7 @@ function getMediaFilenameValue(item) {
 }
 
 function getMediaPageFilename(item) {
+  if (item.trackBasename) return item.trackBasename + (item.kind === 'audio' ? ' - audio' : ' - video');
   const logic = globalThis.FilenameLogic;
   const title = logic?.sanitizeFilenamePart(bilibiliTrackTitle(item) || item.pageTitle || '');
   if (!title || logic.isLowQualityFilename(title)) return '';
@@ -258,6 +259,7 @@ function getMediaDownloadFilename(item) {
   const title = getMediaPageFilename(item);
   if (!title) return getMediaFilenameValue(item);
   const logic = globalThis.FilenameLogic;
+  if (item.trackBasename && item.kind === 'audio' && /^(audio|video)\/mp4$/i.test(item.mime)) return title + '.m4a';
   const ext = logic.extOf(item.filename || '') || logic.guessMediaExtension(item.resourceUrl, item.mime);
   return ext && !title.toLowerCase().endsWith(`.${ext}`) ? `${title}.${ext}` : title;
 }
@@ -783,6 +785,7 @@ function rayburstPageUrl(value) {
 function rayburstDefaultMergeBasename(items = [], media = currentState.media?.[currentTabId] || []) {
   const video = items.find((item) => rayburstMergeTrackType(item) === 'video');
   if (!video) return '';
+  if (video.trackBasename) return video.trackBasename;
   if (bilibiliTrackUrl(video)) return rayburstOutputBasename(getMediaDisplayFilename(video));
   const audio = items.find((item) => rayburstMergeTrackType(item) === 'audio');
   const referrer = rayburstPageUrl(video.referrer || video.headers?.referer);
@@ -930,7 +933,9 @@ function updateRayburstMergeControls(media = []) {
   button.title = durationConflict ? rayburstDurationConflictMessage() : validPair ? '' : popupAppT('rayburstMergeSelectionHint', undefined, '请选择一条视频和一条音频');
   if (status) {
     status.textContent = durationConflict ? rayburstDurationConflictMessage() : validPair
-      ? popupAppT('rayburstMergeReady', undefined, '已选中视频与音频')
+      ? popupAppT('rayburstMergeReady', undefined, '已选中视频与音频') +
+        (selectedVideo.trackBasename && selectedVideo.size && selectedAudio.size
+          ? ' · ' + fmt(selectedVideo.size + selectedAudio.size) : '')
       : types[0] === 'video'
         ? popupAppT('rayburstMergeNeedAudio', undefined, '已选择视频，还需选择音频')
         : types[0] === 'audio'
@@ -972,6 +977,7 @@ function createMediaCard(item, { iconSrc, durationText, resolutionText, displayF
   const titleRow = document.createElement('div');
   titleRow.className = 'media-title-row';
   const nameEl = createTextElement('div', 'media-name', displayFilename);
+  if (item.trackBasename) nameEl.classList.add('track-name');
   nameEl.title = displayFilename;
   const nameInput = document.createElement('input');
   nameInput.className = 'media-name-input';
@@ -2092,8 +2098,10 @@ function renderMedia(mediaByTab, pausedTabs = [], mediaBlacklistBlockedTabs = []
   const youtubePage = globalThis.BackgroundShared?.getYouTubePage(currentTabUrl);
   renderYouTubePage(youtubePage);
   const showYouTubePage = Boolean(youtubePage && globalThis.BackgroundShared.supportsYouTubePageDownload(currentConfig.downloaderType));
-  const media = youtubePage || currentTabId == null ? [] : (mediaByTab?.[currentTabId] || []);
-  const mediaKey = `${currentConfig.downloaderType}:${buildMediaRenderKey(media)}:${JSON.stringify(media.map((item) => item.pageTitle))}`;
+  const captured = youtubePage || currentTabId == null ? [] : (mediaByTab?.[currentTabId] || []);
+  const playerKey = globalThis.MediaAdapters.forPage(currentTabUrl)?.playerKey?.(currentTabUrl);
+  const media = playerKey ? captured.filter(item => item.playerKey === playerKey) : captured;
+  const mediaKey = `${currentConfig.downloaderType}:${buildMediaRenderKey(media)}:${JSON.stringify(media.map((item) => item.trackBasename || item.pageTitle))}`;
   const mediaCount = media.length + Number(showYouTubePage);
   const isBlacklistBlocked = currentTabId != null && mediaBlacklistBlockedTabs.includes(currentTabId);
   const blacklistBlockedLabel = popupAppT('mediaSniffingBlocked', undefined, '当前网站已在媒体嗅探黑名单中');
@@ -2378,6 +2386,11 @@ async function refreshAll() {
   currentTabId = tab?.id ?? null;
   currentTabTitle = tab?.title || '';
   currentTabUrl = tab?.url || '';
+  if (currentTabId != null && globalThis.MediaAdapters.forPage(currentTabUrl)?.createSession) {
+    chrome.tabs.sendMessage(currentTabId, { type: 'SYNC_MEDIA_PLAYER' }, { frameId: 0 }, () => {
+      void chrome.runtime.lastError;
+    });
+  }
   lastRenderedMediaKey = '';
   previousMediaCount = 0;
   lastAutoSwitchedMediaCount = 0;
@@ -2819,7 +2832,8 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   const wasYouTubePage = globalThis.BackgroundShared?.getYouTubePage(currentTabUrl);
   currentTabUrl = nextUrl;
   currentTabTitle = changeInfo.title ?? tab?.title ?? '';
-  if (wasYouTubePage || globalThis.BackgroundShared?.getYouTubePage(currentTabUrl)) {
+  if (wasYouTubePage || globalThis.BackgroundShared?.getYouTubePage(currentTabUrl) ||
+      (urlChanged && globalThis.MediaAdapters.forPage(currentTabUrl)?.createSession)) {
     renderMedia(currentState.media, currentState.pausedTabs, currentState.mediaBlacklistBlockedTabs);
   } else {
     updateRayburstMergeControls(currentState.media?.[tabId] || []);

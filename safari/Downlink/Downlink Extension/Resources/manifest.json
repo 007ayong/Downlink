@@ -55,6 +55,9 @@
       "lib/i18n.js",
       "lib/background-shared.js",
       "lib/background-downloaders.js",
+      "lib/media-adapters.js",
+      "lib/media-instagram.js",
+      "lib/media-douyin.js",
       "lib/background-media.js",
       "lib/motrix-client.js",
       "lib/background-motrix.js",
@@ -72,6 +75,17 @@
     }
   },
   "content_scripts": [
+    {
+      "matches": ["https://*.instagram.com/*"],
+      "js": ["lib/instagram-content.js"],
+      "run_at": "document_start"
+    },
+    {
+      "matches": ["https://*.instagram.com/*"],
+      "js": ["lib/instagram-player.js"],
+      "world": "MAIN",
+      "run_at": "document_start"
+    },
     {
       "matches": [
         "http://127.0.0.1/downlink-dnr/*"

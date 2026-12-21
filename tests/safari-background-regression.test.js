@@ -1565,3 +1565,14 @@ test('FLV source probe finds portrait dimensions in streaming metadata and cance
     }
   }
 });
+
+test('Safari handles the same Instagram player updates as Chromium and Firefox', () => {
+  const handler = source => source.match(/case 'MEDIA_PLAYER_UPDATE':[\s\S]*?(?=case 'GET_STATE':)/)?.[0];
+  const shared = handler(fs.readFileSync(path.join(__dirname, '..', 'background.js'), 'utf8'));
+  assert.ok(shared?.includes('mediaManager.updatePlayer'));
+  assert.equal(handler(fs.readFileSync(safariBackgroundPath, 'utf8')), shared);
+  const manifest = JSON.parse(fs.readFileSync(path.join(path.dirname(safariBackgroundPath), 'manifest.json'), 'utf8'));
+  const player = manifest.content_scripts.find(entry => entry.js?.includes('lib/instagram-player.js'));
+  assert.equal(player.world, 'MAIN');
+  assert.deepEqual(player.matches, ['https://*.instagram.com/*']);
+});

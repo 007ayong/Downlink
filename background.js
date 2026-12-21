@@ -9,6 +9,9 @@ try {
     'lib/i18n.js',
     'lib/background-shared.js',
     'lib/background-downloaders.js',
+    'lib/media-adapters.js',
+    'lib/media-instagram.js',
+    'lib/media-douyin.js',
     'lib/background-media.js',
     'lib/motrix-client.js',
     'lib/background-motrix.js'
@@ -2559,6 +2562,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     await configReady;
 
     switch (msg.type) {
+      case 'MEDIA_PLAYER_UPDATE': {
+        const pageUrl = sender.tab?.url || sender.url;
+        const enabled = isMediaSniffingEnabled(config) && !isMediaSniffingBlockedForUrl(pageUrl, config);
+        sendResponse({ ok: true, enabled: mediaManager.updatePlayer(sender, msg, enabled) });
+        break;
+      }
       case 'GET_STATE':
         {
           const mediaState = mediaManager.getState();
@@ -3112,7 +3121,12 @@ chrome.tabs.onActivated.addListener(({ tabId }) => {
   syncMediaSniffingStateForTab(tabId).then(() => broadcastUpdate()).catch(() => {});
 });
 
-chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+  // Player adapters reset their sessions on a new document, not on
+  // history updates that reuse preloaded media in the same document.
+  if (changeInfo.status === 'loading' && globalThis.MediaAdapters.forPage(changeInfo.url || tab?.url)?.createSession) {
+    return syncMediaSniffingStateForTab(tabId, changeInfo.url || tab.url).then(() => broadcastUpdate()).catch(() => {});
+  }
   if (changeInfo.status !== 'loading') {
     if (changeInfo.url) {
       return syncMediaSniffingStateForTab(tabId, changeInfo.url).then(() => broadcastUpdate()).catch(() => {});
