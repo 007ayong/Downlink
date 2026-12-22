@@ -5902,14 +5902,14 @@ test('pending confirmation send failure does not open a new task surface', async
   assert.equal(nextState.uiAlert?.message, '与 Aria2 连接失败，检查 Aria2 是否正在运行');
 });
 
-test('context menu shows the selected downloader only on links and refreshes on settings changes', async () => {
+test('context menu shows the selected downloader on links and selections and refreshes on settings changes', async () => {
   const background = loadBackgroundRuntime({ downloaderType: 'motrix', language: 'zh-CN' });
   const { items } = background.chrome.contextMenus;
   await invokeBackgroundMessage(background, { type: 'GET_STATE' });
 
   assert.equal(items.size, 1);
   assert.equal(items.get('send-to-motrix').title, '使用 Motrix 下载');
-  assert.equal(Array.from(items.get('send-to-motrix').contexts).join(','), 'link');
+  assert.equal(Array.from(items.get('send-to-motrix').contexts).join(','), 'link,selection');
 
   await invokeBackgroundMessage(background, { type: 'SAVE_CONFIG', config: { downloaderType: 'gopeed' } });
   assert.equal(items.get('send-to-gopeed').title, '使用 Gopeed 下载');
@@ -8646,3 +8646,24 @@ for (const __firefoxRuntime of [false, true]) {
     assert.equal((await invokeBackgroundMessage(bg, { type: 'GET_STATE' })).config.downloaderType, 'fluxdown');
   });
 }
+
+test('context menu forwards selected URLs intact to FluxDown and ignores unrelated text', async () => {
+  const tasks = [];
+  const background = loadBackgroundRuntime({ downloaderType: 'fluxdown' }, {
+    fetch: async (url, options) => {
+      tasks.push(JSON.parse(options.body));
+      return Response.json({ success: true });
+    },
+  });
+  const click = (selectionText, linkUrl) => invokeContextMenuClick(background, {
+    menuItemId: 'send-to-fluxdown', selectionText, linkUrl,
+  });
+  const file = 'https://example.com/archive.zip?token=x%2By&part=1';
+  const magnet = 'magnet:?xt=urn:btih:' + 'a'.repeat(40) + '&dn=Sample%20File';
+  await click('ordinary text');
+  await click('  ' + file + '\n');
+  await click(magnet, file);
+  await click('Download', file);
+  assert.deepEqual(tasks.map(task => task.url), [file, magnet, file]);
+  assert.equal(tasks[1].filename, undefined);
+});

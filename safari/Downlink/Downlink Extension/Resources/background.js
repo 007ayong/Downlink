@@ -1467,7 +1467,7 @@ function refreshContextMenus() {
     const title = i18n.getLocale?.() === 'en'
       ? t('sendToDownloader', [label], `Download with ${label}`)
       : `\u4f7f\u7528 ${label} \u4e0b\u8f7d`;
-    chrome.contextMenus.create({ id: `send-to-${config.downloaderType}`, title, contexts: ['link'] }, () => {
+    chrome.contextMenus.create({ id: `send-to-${config.downloaderType}`, title, contexts: ['link', 'selection'] }, () => {
       void chrome.runtime.lastError;
     });
   });
@@ -4324,8 +4324,10 @@ chrome.runtime.onInstalled.addListener(() => {
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   await configReady;
   while (settingsSaved) await settingsSaved;
-  if (info.menuItemId !== `send-to-${config.downloaderType}` || !info.linkUrl) return;
-  const url = info.linkUrl;
+  if (info.menuItemId !== `send-to-${config.downloaderType}`) return;
+  const url = shared.selectedDownloadUrl(info.selectionText) || info.linkUrl;
+  if (!url) return;
+  const isMagnet = /^magnet:/i.test(url);
   if (isLanrarVerificationDownloadUrl(url)) {
     writeProbeLog('context menu opening verification download page', {
       url,
@@ -4343,7 +4345,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     return;
   }
   const reqHeaders = { ...(requestHeadersCache.get(url)?.headers || {}) };
-  const cookieHeader = await getCookieHeaderForUrl(url);
+  const cookieHeader = isMagnet ? '' : await getCookieHeaderForUrl(url);
   while (settingsSaved) await settingsSaved;
   if (info.menuItemId !== `send-to-${config.downloaderType}`) return;
   if (cookieHeader) reqHeaders.cookie = cookieHeader;
@@ -4353,7 +4355,8 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   }
   const taskInfo = {
     url,
-    filename: filenameFromLanzouUrl(url) || url.split('?')[0].split('/').pop() || '',
+    autoDetectFilename: isMagnet,
+    filename: isMagnet ? '' : filenameFromLanzouUrl(url) || url.split('?')[0].split('/').pop() || '',
     headers: reqHeaders,
     method: config.downloaderType === 'fluxdown' ? 'GET' : requestHeadersCache.get(url)?.method || 'GET',
     referrer: reqHeaders.referer || tab?.url || '',

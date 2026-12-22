@@ -1607,7 +1607,10 @@ test('Safari serializes capture and menu clicks with switches and reports the co
   const sent = [];
   const config = { downloaderType: 'aria2' };
   let receive, click;
+  const runtime = { URL };
+  vm.runInNewContext(fs.readFileSync(path.join(path.dirname(safariBackgroundPath), 'lib/background-shared.js'), 'utf8'), runtime);
   const context = {
+    shared: runtime.BackgroundShared,
     config, configReady: Promise.resolve(),
     chrome: {
       runtime: { onMessage: { addListener(fn) { receive = fn; } }, onInstalled: { addListener() {} } },
@@ -1649,4 +1652,14 @@ test('Safari serializes capture and menu clicks with switches and reports the co
   cookies.resolve('');
   await reading;
   assert.deepEqual(sent, [['fluxdown', 'https://example.com/auto.zip'], ['fluxdown', 'https://example.com/new.zip']]);
+  sent.length = 0;
+  const menuItemId = 'send-to-gopeed';
+  const file = 'https://example.com/file.zip?token=a%2Fb';
+  const magnet = 'magnet:?xt=urn:btih:' + 'a'.repeat(40) + '&dn=Test%20File';
+  await click({ menuItemId, selectionText: '  ' + file + '\n' });
+  await click({ menuItemId, selectionText: magnet, linkUrl: file });
+  for (const selectionText of ['text', 'javascript:alert(1)', 'magnet:?dn=test', file + ' ' + file]) {
+    await click({ menuItemId, selectionText });
+  }
+  assert.deepEqual(sent, [['gopeed', file], ['gopeed', magnet]]);
 });
