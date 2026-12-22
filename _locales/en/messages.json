@@ -1,4 +1,10 @@
 {
+  "settingsSaveFailed": {
+    "message": "Could not save settings. Please try again."
+  },
+  "downloaderChanged": {
+    "message": "Downloader selection changed. Select the downloader again before sending."
+  },
   "extensionName": {
     "message": "Downlink"
   },

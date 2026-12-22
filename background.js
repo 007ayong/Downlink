@@ -693,6 +693,7 @@ async function saveConfigAndSync(nextConfig) {
   const previousConfig = config;
   config = normalizeConfig({ ...config, ...nextConfig });
   applyLocaleFromConfig(config);
+  if (previousConfig.downloaderType !== config.downloaderType) uiAlert = null;
   if (previousConfig.downloaderType !== config.downloaderType || previousConfig.language !== config.language) {
     refreshContextMenus();
   }
@@ -811,7 +812,7 @@ function refreshContextMenus() {
     if (refreshVersion !== contextMenuRefreshVersion) return;
     const label = getDownloaderLabel(config.downloaderType, {});
     const title = t('sendToDownloader', [label], `使用 ${label} 下载`);
-    chrome.contextMenus.create({ id: 'send-to-aria2', title, contexts: ['link'] }, () => {
+    chrome.contextMenus.create({ id: `send-to-${config.downloaderType}`, title, contexts: ['link'] }, () => {
       void chrome.runtime.lastError;
     });
   });
@@ -1229,6 +1230,7 @@ function isBenignBrowserDownloadCancelResult(result = {}) {
 }
 
 async function captureBrowserDownloadItem(item = {}, reason = 'browser-download:onCreated:capture', { allowFilenameDefer = false } = {}) {
+  while (settingsSaved) await settingsSaved;
   if (!config.autoCapture || !isDownloadInProgress(item)) return false;
   if (isRestoredBrowserDownloadItem(item)) return false;
 
@@ -1387,6 +1389,7 @@ async function queueOrSendCapturedDownload(taskInfo, {
   shouldReportFailure,
   retainOnFailure = true,
 } = {}) {
+  while (settingsSaved) await settingsSaved;
   if (shouldConfirmBeforeSend()) {
     const key = await enqueuePendingDownload(taskInfo, { openSurface: openPendingSurface });
     return { ok: true, pending: true, key };
@@ -1759,6 +1762,7 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
   for (const key in changes) config[key] = changes[key].newValue;
   config = normalizeConfig(config);
   applyLocaleFromConfig(config);
+  if (changes.downloaderType && changes.downloaderType.oldValue !== changes.downloaderType.newValue) uiAlert = null;
   if (changes.language || changes.downloaderType) refreshContextMenus();
   const autoCaptureChanged = changes.autoCapture && previousAutoCapture !== config.autoCapture;
   const mediaSniffingEnabledChanged = previousMediaSniffingEnabled !== isMediaSniffingEnabled(config);
@@ -1968,17 +1972,18 @@ async function sendTask(
   { openPopupOnFailure = false, shouldReportFailure = () => true } = {},
   providerContext = {},
 ) {
+  const provider = config.downloaderType;
   const result = await sendTaskToDownloader(taskInfo, extraOpts, providerContext);
   if (result?.ok) {
     clearUiAlert();
     return result;
   }
 
-  const message = result?.error || buildConnectionFailureText(getDownloaderLabel(config.downloaderType));
-  if (shouldReportFailure()) {
+  const message = result?.error || buildConnectionFailureText(getDownloaderLabel(provider));
+  if (provider === config.downloaderType && shouldReportFailure()) {
     setUiAlert({
       type: result?.unsupported ? 'unsupported' : result?.actionable ? 'downloader-error' : 'connection-failure',
-      downloaderLabel: getDownloaderLabel(config.downloaderType),
+      downloaderLabel: getDownloaderLabel(provider),
       message,
     });
     if (openPopupOnFailure) await openTaskSurfaceForTask(taskInfo);
@@ -1986,7 +1991,7 @@ async function sendTask(
   return {
     ...result,
     error: message,
-    downloaderLabel: getDownloaderLabel(config.downloaderType),
+    downloaderLabel: getDownloaderLabel(provider),
   };
 }
 
@@ -2323,6 +2328,9 @@ chrome.webRequest.onHeadersReceived.addListener(
       source: 'headers',
     });
     if (!classification.shouldCapture) return;
+    // Firefox can block the response here. Only wait for download candidates.
+    while (settingsSaved) await settingsSaved;
+    if (!config.autoCapture) return;
 
     const markedInfo = {
       filename: classification.filename,
@@ -2520,6 +2528,7 @@ if (!isFirefoxRuntime && chrome.downloads.onDeterminingFilename?.addListener) {
 
 chrome.downloads.onCreated.addListener(async (item) => {
   await configReady;
+  while (settingsSaved) await settingsSaved;
   if (!config.autoCapture || !isDownloadInProgress(item) || isMediaPanelDownload(item)) return;
   if (isRestoredBrowserDownloadItem(item)) return;
 
@@ -2557,11 +2566,22 @@ chrome.downloads.onCreated.addListener(async (item) => {
   await captureBrowserDownloadItem(item, 'browser-download:onCreated:capture', { allowFilenameDefer: true });
 });
 
+// A popup can submit or close immediately after changing the downloader.
+// Re-check after each wait: another switch can be queued during the write.
+let settingsSaved = null;
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (String(msg?.type || '').startsWith('MOTRIX_')) return;
   (async () => {
     await configReady;
 
+    if (['GET_STATE', 'ADD_URL', 'CONFIRM_DOWNLOAD', 'ADD_MEDIA_TASK',
+      'ADD_MOTRIX_MEDIA_MERGE', 'ADD_FLUXDOWN_MEDIA_MERGE', 'ADD_RAYBURST_MEDIA_COLLECTION'].includes(msg.type)) {
+      while (settingsSaved) await settingsSaved;
+      if (!msg.youTubePage && msg.downloaderType && msg.downloaderType !== config.downloaderType) {
+        sendResponse({ ok: false, actionable: true, error: t('downloaderChanged', undefined, '下载器设置不一致，请重新选择后再发送。') });
+        return;
+      }
+    }
     switch (msg.type) {
       case 'MEDIA_PLAYER_UPDATE': {
         const pageUrl = sender.tab?.url || sender.url;
@@ -2986,10 +3006,15 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           sendResponse({ ok: false, error: buildConnectionFailureText('Aria2'), mode: 'aria2' });
         }
         break;
-      case 'SAVE_CONFIG':
-        await saveConfigAndSync(msg.config || {});
-        sendResponse({ ok: true });
+      case 'SAVE_CONFIG': {
+        const save = (settingsSaved || Promise.resolve()).then(() => saveConfigAndSync(msg.config || {}));
+        const pending = save.then(() => true, () => false);
+        settingsSaved = pending;
+        const ok = await pending;
+        if (settingsSaved === pending) settingsSaved = null;
+        sendResponse({ ok, downloaderType: config.downloaderType });
         break;
+      }
       case 'REFRESH_ARIA2_TRACKERS':
         {
           const result = await refreshAria2TrackersFromSubscriptions();
@@ -3085,7 +3110,8 @@ chrome.runtime.onInstalled.addListener(() => {
 
 chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   await configReady;
-  if (info.menuItemId !== 'send-to-aria2' || !info.linkUrl) return;
+  while (settingsSaved) await settingsSaved;
+  if (info.menuItemId !== `send-to-${config.downloaderType}` || !info.linkUrl) return;
   const url = info.linkUrl;
   const reqHeaders = requestHeadersCache.get(url)?.headers || {};
   const taskInfo = {

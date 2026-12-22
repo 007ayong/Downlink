@@ -5908,11 +5908,11 @@ test('context menu shows the selected downloader only on links and refreshes on 
   await invokeBackgroundMessage(background, { type: 'GET_STATE' });
 
   assert.equal(items.size, 1);
-  assert.equal(items.get('send-to-aria2').title, '使用 Motrix 下载');
-  assert.equal(Array.from(items.get('send-to-aria2').contexts).join(','), 'link');
+  assert.equal(items.get('send-to-motrix').title, '使用 Motrix 下载');
+  assert.equal(Array.from(items.get('send-to-motrix').contexts).join(','), 'link');
 
   await invokeBackgroundMessage(background, { type: 'SAVE_CONFIG', config: { downloaderType: 'gopeed' } });
-  assert.equal(items.get('send-to-aria2').title, '使用 Gopeed 下载');
+  assert.equal(items.get('send-to-gopeed').title, '使用 Gopeed 下载');
 
   background.chrome._listeners.storageOnChanged({
     language: { newValue: 'en' },
@@ -5954,7 +5954,7 @@ test('context menu sends to NeatDM directly without confirmation', async () => {
   );
 
   await invokeContextMenuClick(background, {
-    menuItemId: 'send-to-aria2',
+    menuItemId: 'send-to-neatdm',
     linkUrl: 'https://example.com/file.zip',
   }, {
     id: 1,
@@ -5989,7 +5989,7 @@ test('context menu sends to AB DM directly with /add when not silent', async () 
   );
 
   await invokeContextMenuClick(background, {
-    menuItemId: 'send-to-aria2',
+    menuItemId: 'send-to-abdownload',
     linkUrl: 'https://example.com/file.zip',
   }, {
     id: 1,
@@ -6026,7 +6026,7 @@ test('context menu sends to AB DM directly with headless endpoint when silent', 
   );
 
   await invokeContextMenuClick(background, {
-    menuItemId: 'send-to-aria2',
+    menuItemId: 'send-to-abdownload',
     linkUrl: 'https://example.com/file.zip',
   }, {
     id: 1,
@@ -6108,7 +6108,7 @@ test('context menu respects gopeed silent downloads and sends immediately', asyn
   );
 
   await invokeContextMenuClick(background, {
-    menuItemId: 'send-to-aria2',
+    menuItemId: 'send-to-gopeed',
     linkUrl: 'https://example.com/file.zip',
   }, {
     id: 1,
@@ -6140,7 +6140,7 @@ test('context menu enters pending queue for gopeed by default', async () => {
   );
 
   await invokeContextMenuClick(background, {
-    menuItemId: 'send-to-aria2',
+    menuItemId: 'send-to-gopeed',
     linkUrl: 'https://example.com/file.zip',
   }, {
     id: 1,
@@ -8585,3 +8585,64 @@ test('X observer ignores stale failures and cancels pending updates on async inv
   assert.equal(scheduled, null);
   assert.equal(calls, 3);
 });
+
+test('sending immediately after switching from aria2 waits for FluxDown and rejects stale targets', async () => {
+  for (const __firefoxRuntime of [false, true]) {
+    const urls = [];
+    const background = loadBackgroundRuntime({ downloaderType: 'aria2', __firefoxRuntime }, {
+      fetch: async (url) => {
+        urls.push(url);
+        return Response.json({ success: true });
+      },
+    });
+    const save = invokeBackgroundMessage(background, { type: 'SAVE_CONFIG', config: { downloaderType: 'fluxdown' } });
+    const task = { type: 'ADD_URL', url: 'https://example.com/file.zip', downloaderType: 'fluxdown' };
+    const sent = await invokeBackgroundMessage(background, task);
+    assert.equal((await save).ok, true);
+    assert.equal(sent.ok, true);
+    assert.match(background.chrome.contextMenus.items.get('send-to-fluxdown').title, /FluxDown/);
+    for (const type of ['ADD_MEDIA_TASK', 'CONFIRM_DOWNLOAD', 'ADD_URL']) {
+      const stale = await invokeBackgroundMessage(background, { ...task, type, downloaderType: 'aria2' });
+      assert.equal(stale.actionable, true);
+    }
+    assert.deepEqual(urls, ['http://127.0.0.1:17800/download']);
+  }
+});
+
+for (const __firefoxRuntime of [false, true]) {
+  const browser = __firefoxRuntime ? 'Firefox' : 'Chromium';
+  test(browser + ' waits for the latest switch before capture and rejects a stale menu click', async () => {
+    const urls = [];
+    const bg = loadBackgroundRuntime({ __firefoxRuntime, downloaderType: 'aria2', aria2Silent: true,
+      autoCapture: true, captureExtensions: 'zip' }, {
+      fetch: async (url) => { urls.push(url); return Response.json({ success: true }); },
+    });
+    await invokeBackgroundMessage(bg, { type: 'GET_STATE' });
+    const oldId = [...bg.chrome.contextMenus.items.keys()][0];
+    const gate = Promise.withResolvers();
+    bg.chrome.storage.local.set = async (values) => {
+      if (values.downloaderType === 'gopeed') await gate.promise;
+    };
+    const change = (downloaderType) => invokeBackgroundMessage(bg, { type: 'SAVE_CONFIG', config: { downloaderType } });
+    const first = change('gopeed');
+    const capture = invokeDownloadCreated(bg, {
+      id: 1, url: 'https://example.com/auto.zip', filename: 'auto.zip', state: 'in_progress', totalBytes: 1024,
+    });
+    const click = invokeContextMenuClick(bg, { menuItemId: oldId, linkUrl: 'https://example.com/menu.zip' });
+    const last = change('fluxdown');
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(urls, []);
+    gate.resolve();
+    await Promise.all([first, capture, click, last]);
+    assert.deepEqual(urls, ['http://127.0.0.1:17800/download']);
+    const [id] = bg.chrome.contextMenus.items.keys();
+    assert.notEqual(id, oldId);
+    await invokeContextMenuClick(bg, { menuItemId: id, linkUrl: 'https://example.com/new.zip' });
+    assert.equal(urls.length, 2);
+    bg.chrome.storage.local.set = async () => { throw new Error('quota'); };
+    const failed = await change('aria2');
+    assert.equal(failed.ok, false);
+    assert.equal(failed.downloaderType, 'fluxdown');
+    assert.equal((await invokeBackgroundMessage(bg, { type: 'GET_STATE' })).config.downloaderType, 'fluxdown');
+  });
+}

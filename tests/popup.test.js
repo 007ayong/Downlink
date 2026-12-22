@@ -3086,3 +3086,42 @@ test('Instagram names separate tracks and uses the shared post name for merged o
   assert.equal(popup.getMediaDownloadFilename(audio), base + ' - audio.m4a');
   assert.equal(popup.rayburstDefaultMergeBasename([video, audio]), base);
 });
+
+test('downloader change saves synchronously and ignores older save acknowledgements', async () => {
+  const popup = loadPopupRuntime({ state: { config: { downloaderType: 'aria2' } } });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  const saves = [];
+  popup.chrome.runtime.sendMessage = (msg, callback) => {
+    if (msg.type === 'SAVE_CONFIG') saves.push({ msg, callback });
+  };
+  const select = popup.document.getElementById('cfgDownloaderType');
+  for (const value of ['gopeed', 'fluxdown']) {
+    select.value = value;
+    select._listeners.change.forEach((listener) => listener({ target: select }));
+    assert.equal(saves.at(-1).msg.config.downloaderType, value);
+  }
+  popup.renderState({ config: { downloaderType: 'gopeed' } });
+  assert.equal(select.value, 'fluxdown');
+  saves[1].callback({ ok: true });
+  saves[0].callback({ ok: true });
+  assert.equal(popup.currentConfig.downloaderType, 'fluxdown');
+});
+
+test('failed switch restores the last committed downloader even after overlapping saves', async () => {
+  const popup = loadPopupRuntime({ state: { config: { downloaderType: 'aria2' } } });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  const callbacks = [];
+  popup.chrome.runtime.sendMessage = (msg, callback) => {
+    if (msg.type === 'SAVE_CONFIG') callbacks.push(callback);
+  };
+  const select = popup.document.getElementById('cfgDownloaderType');
+  for (const value of ['gopeed', 'fluxdown']) {
+    select.value = value;
+    select._listeners.change.forEach((listener) => listener({ target: select }));
+  }
+  callbacks[0]({ ok: true });
+  callbacks[1]({ ok: false, downloaderType: 'gopeed' });
+  assert.equal(select.value, 'gopeed');
+  assert.equal(popup.currentConfig.downloaderType, 'gopeed');
+  assert.match(popup.document.getElementById('toast').textContent, /保存失败/);
+});

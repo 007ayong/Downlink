@@ -1,4 +1,10 @@
 {
+  "settingsSaveFailed": {
+    "message": "设置保存失败，请重试。"
+  },
+  "downloaderChanged": {
+    "message": "下载器设置不一致，请重新选择后再发送。"
+  },
   "extensionName": {
     "message": "Downlink"
   },

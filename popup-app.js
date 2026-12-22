@@ -1225,7 +1225,7 @@ function requestAutoConnectionCheck(cfg = currentConfig) {
   clearTimeout(autoConnectionCheckTimer);
   autoConnectionCheckTimer = setTimeout(() => {
     autoConnectionCheckTimer = null;
-    if (getConnectionCheckSignature(cfg) !== signature) return;
+    if (getConnectionCheckSignature(currentConfig) !== signature) return;
     autoConnectionCheckInFlight = signature;
     syncPopupGlobals();
     updateHeaderStatusDisplay({ cfg, state: 'checking' });
@@ -1351,8 +1351,9 @@ function renderTasks(tasks, pending) {
           : {};
         const saveLocationPath = card.querySelector('.pending-save-location-menu')?.dataset.value || '';
         if (currentConfig.downloaderType === 'aria2' && saveLocationPath) opts.dir = saveLocationPath;
-        chrome.runtime.sendMessage({ type: 'CONFIRM_DOWNLOAD', key: item.key, filename: fname, opts }, (res) => {
-          if (res?.filenameResolving) return;
+        const sendType = currentConfig.downloaderType;
+        chrome.runtime.sendMessage({ type: 'CONFIRM_DOWNLOAD', downloaderType: sendType, key: item.key, filename: fname, opts }, (res) => {
+          if (res?.filenameResolving || sendType !== currentConfig.downloaderType) return;
           if (res?.ok) {
             pendingFilenameDrafts.delete(item.key);
             lastRenderedPendingKey = '';
@@ -1360,7 +1361,7 @@ function renderTasks(tasks, pending) {
           if (!res?.ok) {
             const downloaderLabel = getDownloaderName(currentConfig);
             currentState.uiAlert = {
-              type: 'connection-failure',
+              type: res?.actionable ? 'downloader-error' : 'connection-failure',
               downloaderLabel,
               message: res?.error || '',
             };
@@ -2312,7 +2313,8 @@ function renderMedia(mediaByTab, pausedTabs = [], mediaBlacklistBlockedTabs = []
         : undefined;
       btn.disabled = true;
       btn.textContent = popupAppT('sending', undefined, '发送中…');
-      chrome.runtime.sendMessage({ type: 'ADD_MEDIA_TASK', id: btn.dataset.sendId, filename, connectionConfig }, (res) => {
+      chrome.runtime.sendMessage({ type: 'ADD_MEDIA_TASK', downloaderType: sendConfig.downloaderType, id: btn.dataset.sendId, filename, connectionConfig }, (res) => {
+        if (sendConfig.downloaderType !== currentConfig.downloaderType) return;
         if (res?.ok) {
           btn.textContent = popupAppT('sent', undefined, '已发送');
           showToast(popupAppT('mediaSentToDownloader', undefined, '媒体已发送到下载器'));
@@ -2356,7 +2358,7 @@ function renderMedia(mediaByTab, pausedTabs = [], mediaBlacklistBlockedTabs = []
 let hasLoadedBackgroundConfig = false;
 
 function renderState(state) {
-  if (state.config) {
+  if (state.config && !settingsController.isSaving()) {
     const nextConfig = normalizePopupConfig(state.config);
     if (!hasLoadedBackgroundConfig || JSON.stringify(nextConfig) !== JSON.stringify(savedConfig)) {
       applyLocaleFromConfig(nextConfig);
@@ -2424,6 +2426,8 @@ const settingsController = popupSettings.createSettingsController({
   updateDynamicLabels,
   renderTasks,
   requestAutoConnectionCheck,
+  onDownloaderChange,
+  showToast,
 });
 
 const {
@@ -2463,15 +2467,17 @@ document.getElementById('cfgLanguage').addEventListener('change', () => {
   syncPopupGlobals();
 });
 
-document.getElementById('cfgDownloaderType').addEventListener('change', (event) => {
-  const nextType = event.target.value;
-  const nextCfg = normalizePopupConfig({ ...currentConfig, ...collectSettingsFromForm(), downloaderType: nextType });
-  currentConfig = { ...currentConfig, ...nextCfg };
+function onDownloaderChange(nextCfg) {
+  currentState.uiAlert = null;
+  renderInlineAlert('taskAlert', '');
+  renderInlineAlert('mediaAlert', '');
   lastRenderedMediaKey = '';
   renderMedia(currentState.media, currentState.pausedTabs, currentState.mediaBlacklistBlockedTabs);
   syncPopupGlobals();
+  autoConnectionCheckSettled = null;
   updateHeaderStatusDisplay({ cfg: nextCfg, state: 'checking', stat: null, message: '' });
-});
+  requestAutoConnectionCheck(nextCfg);
+}
 
 async function openShortcutSettings() {
   if (isSafariPopupRuntime()) return;
@@ -2520,6 +2526,7 @@ document.getElementById('testConnBtn').addEventListener('click', () => {
   resultEl.textContent = popupAppT('downloaderConnecting', ['Aria2'], 'Aria2 连接中…');
   resultEl.style.display = 'block';
   chrome.runtime.sendMessage({ type: 'TEST_CONNECTION', config: testConfig }, (res) => {
+    if (testConfig.downloaderType !== currentConfig.downloaderType) return;
     updateHeaderStatusDisplay({
       cfg: testConfig,
       state: res?.ok ? 'online' : 'offline',
@@ -2545,6 +2552,7 @@ document.getElementById('testLauncherBtn').addEventListener('click', () => {
   resultEl.textContent = popupAppT('readInProgress', undefined, '读取中…');
   resultEl.style.display = 'block';
   chrome.runtime.sendMessage({ type: 'TEST_CONNECTION', config: testConfig }, (res) => {
+    if (testConfig.downloaderType !== currentConfig.downloaderType) return;
     updateHeaderStatusDisplay({
       cfg: testConfig,
       state: res?.ok ? 'online' : 'offline',
@@ -2569,6 +2577,7 @@ document.getElementById('testMotrixNextBtn').addEventListener('click', () => {
   resultEl.textContent = popupAppT('downloaderConnecting', ['Rayburst'], 'Rayburst 连接中…');
   resultEl.style.display = 'block';
   chrome.runtime.sendMessage({ type: 'TEST_CONNECTION', config: testConfig }, (res) => {
+    if (testConfig.downloaderType !== currentConfig.downloaderType) return;
     updateHeaderStatusDisplay({
       cfg: testConfig,
       state: res?.ok ? 'online' : 'offline',
@@ -2593,6 +2602,7 @@ document.getElementById('testGopeedBtn').addEventListener('click', () => {
   resultEl.textContent = popupAppT('downloaderConnecting', ['Gopeed'], 'Gopeed 连接中…');
   resultEl.style.display = 'block';
   chrome.runtime.sendMessage({ type: 'TEST_CONNECTION', config: testConfig }, (res) => {
+    if (testConfig.downloaderType !== currentConfig.downloaderType) return;
     updateHeaderStatusDisplay({
       cfg: testConfig,
       state: res?.ok ? 'online' : 'offline',
@@ -2636,6 +2646,7 @@ document.getElementById('testNeatdmBtn').addEventListener('click', () => {
   resultEl.textContent = popupAppT('downloaderConnecting', ['NeatDM'], 'NeatDM 连接中…');
   resultEl.style.display = 'block';
   chrome.runtime.sendMessage({ type: 'TEST_CONNECTION', config: testConfig }, (res) => {
+    if (testConfig.downloaderType !== currentConfig.downloaderType) return;
     updateHeaderStatusDisplay({
       cfg: testConfig,
       state: res?.ok ? 'online' : 'offline',

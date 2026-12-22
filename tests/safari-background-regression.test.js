@@ -725,6 +725,7 @@ test('Safari opens direct-click confirmation before filename lookup and gates do
   const handler = source.slice(source.indexOf("case 'CAPTURE_LINK_DOWNLOAD'"), source.indexOf("case 'REJECT_DOWNLOAD'"));
   const pendingDownloads = {};
   const events = [];
+  const switchGate = Promise.withResolvers();
   let requiresConfirmation = true;
   let finishLookup;
   const context = {
@@ -735,6 +736,7 @@ test('Safari opens direct-click confirmation before filename lookup and gates do
     pendingDownloads,
     isDownloadInterceptionBlockedForSource: () => false,
     deriveOrigin: () => '',
+    settingsSaved: switchGate.promise,
     shouldConfirmBeforeSend: () => requiresConfirmation,
     enqueuePendingDownload: async (item, { openSurface }) => {
       assert.equal(openSurface, false);
@@ -757,6 +759,10 @@ test('Safari opens direct-click confirmation before filename lookup and gates do
   let reply;
   const click = { type: 'CAPTURE_LINK_DOWNLOAD', url: 'https://example.com/file?id=1' };
   const capture = context.handle(click, (result) => { reply = result; });
+  await new Promise(setImmediate);
+  assert.deepEqual(events, []);
+  context.settingsSaved = null;
+  switchGate.resolve();
   await new Promise(setImmediate);
   assert.deepEqual(events, ['queued', 'panel', 'lookup']);
   const key = reply.key;
@@ -1575,4 +1581,72 @@ test('Safari handles the same Instagram player updates as Chromium and Firefox',
   const player = manifest.content_scripts.find(entry => entry.js?.includes('lib/instagram-player.js'));
   assert.equal(player.world, 'MAIN');
   assert.deepEqual(player.matches, ['https://*.instagram.com/*']);
+});
+
+test('Safari stops a send if downloader changes while request headers are loading', async () => {
+  const source = fs.readFileSync(safariBackgroundPath, 'utf8');
+  const start = source.indexOf('async function sendTask(');
+  const context = {
+    config: { downloaderType: 'aria2' },
+    hydrateSafariTaskRequestContext: async (task) => {
+      context.config = { downloaderType: 'fluxdown' };
+      return task;
+    },
+    sendTaskToDownloader: () => assert.fail('must not forward to another downloader'),
+    t: (key) => key,
+  };
+  vm.runInNewContext(source.slice(start, source.indexOf('\n}', start) + 2), context);
+  const result = await context.sendTask({ url: 'https://example.com/video.mp4' });
+  assert.equal(result.ok, false);
+  assert.equal(result.error, 'downloaderChanged');
+});
+
+test('Safari serializes capture and menu clicks with switches and reports the committed target on failure', async () => {
+  const source = readSafariBackground();
+  const gate = Promise.withResolvers();
+  const sent = [];
+  const config = { downloaderType: 'aria2' };
+  let receive, click;
+  const context = {
+    config, configReady: Promise.resolve(),
+    chrome: {
+      runtime: { onMessage: { addListener(fn) { receive = fn; } }, onInstalled: { addListener() {} } },
+      contextMenus: { onClicked: { addListener(fn) { click = fn; } } },
+    },
+    async saveConfigAndSync(next) {
+      if (next.downloaderType === 'aria2') throw new Error('quota');
+      await gate.promise;
+      Object.assign(config, next);
+    },
+    shouldConfirmBeforeSend: () => false,
+    isLanrarVerificationDownloadUrl: () => false,
+    filenameFromLanzouUrl: () => '',
+    requestHeadersCache: new Map(),
+    getCookieHeaderForUrl: async () => '',
+    async sendTask(task) { sent.push([config.downloaderType, task.url]); return { ok: true }; },
+  };
+  const start = source.indexOf('let settingsSaved =');
+  vm.runInNewContext(source.slice(start, source.indexOf('chrome.tabs.onRemoved.addListener', start))
+    + source.slice(source.indexOf('async function queueOrSendCapturedDownload'), source.indexOf('async function resolveSafariDownloadMetadata')), context);
+  const save = (downloaderType) => new Promise((resolve) =>
+    receive({ type: 'SAVE_CONFIG', config: { downloaderType } }, {}, resolve));
+  const change = save('fluxdown');
+  await new Promise((resolve) => setImmediate(resolve));
+  const capture = context.queueOrSendCapturedDownload({ url: 'https://example.com/auto.zip' });
+  const stale = click({ menuItemId: 'send-to-aria2', linkUrl: 'https://example.com/old.zip' });
+  assert.deepEqual(sent, []);
+  gate.resolve();
+  await Promise.all([change, capture, stale]);
+  const failed = await save('aria2');
+  assert.equal(failed.ok, false);
+  assert.equal(failed.downloaderType, 'fluxdown');
+  await click({ menuItemId: 'send-to-fluxdown', linkUrl: 'https://example.com/new.zip' });
+  const cookies = Promise.withResolvers();
+  context.getCookieHeaderForUrl = () => cookies.promise;
+  const reading = click({ menuItemId: 'send-to-fluxdown', linkUrl: 'https://example.com/stale.zip' });
+  await new Promise(setImmediate);
+  await save('gopeed');
+  cookies.resolve('');
+  await reading;
+  assert.deepEqual(sent, [['fluxdown', 'https://example.com/auto.zip'], ['fluxdown', 'https://example.com/new.zip']]);
 });
