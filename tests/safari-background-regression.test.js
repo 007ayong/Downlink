@@ -1492,8 +1492,14 @@ test('repository Safari rule feed preserves bundled defaults and shares the app 
   assert.doesNotMatch(source, /feed\.version/);
   assert.match(source, /data == feedData/);
   assert.ok(feed.rules.length + feed.iframeRules.length <= 32);
-  assert.deepEqual(feed.rules, defaults.DEFAULT_SAFARI_DOWNLOAD_ALLOWLIST.split(', '));
-  assert.equal(defaults.buildSafariDownloadAllowlistPatterns(feed.rules.join(', ')).length, feed.rules.length);
+  assert.deepEqual(feed.rules, [...defaults.DEFAULT_SAFARI_DOWNLOAD_ALLOWLIST.split(', '), 'd.apkpure.com']);
+  const patterns = defaults.buildSafariDownloadAllowlistPatterns(feed.rules.join(', '));
+  const matches = url => patterns.some(pattern => new RegExp(pattern).test(url));
+  assert.ok(matches('https://d.apkpure.com/b/XAPK/com.HoYoverse.Planet?version=latest'));
+  assert.ok(matches('https://d.apkpure.com/other/path'));
+  assert.ok(!matches('https://www.apkpure.com/b/XAPK/com.HoYoverse.Planet'));
+  assert.ok(!matches('https://d.apkpure.com.example.org/download'));
+  assert.equal(patterns.length, feed.rules.length);
   assert.ok(source.includes('https://raw.githubusercontent.com/007ayong/Downlink/master/safari-rules.json'));
   assert.match(source, /store\.string\(forKey: "ruleFeedURL"\) \?\? Self\.defaultRuleFeed/);
   assert.match(source, /shared\.set\("", forKey: "ruleFeedURL"\)/);
