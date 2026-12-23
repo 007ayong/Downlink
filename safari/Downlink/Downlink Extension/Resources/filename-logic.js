@@ -137,9 +137,19 @@
     return match ? match[1].toLowerCase() : '';
   }
 
-  function filenameFromUrl(url = '') {
+  function filenameFromUrl(url = '', { download = false } = {}) {
     try {
-      return decodeHttpFilename(new URL(url).pathname.split('/').pop() || '');
+      const parsed = new URL(url);
+      const name = decodeHttpFilename(parsed.pathname.split('/').pop() || '');
+      if (!download || extOf(name)) return name;
+      // Only use an explicit hint for extensionless download paths.
+      for (const key of ['filename', 'file_name']) {
+        const hint = decodeHttpFilename(parsed.searchParams.get(key) || '');
+        if (/[/\\\x00-\x1f]/.test(hint) || !extOf(hint) || isLowQualityFilename(hint)) continue;
+        const safe = sanitizeFilenamePart(hint);
+        if (extOf(safe) === extOf(hint)) return safe;
+      }
+      return name;
     } catch {
       try {
         return decodeHttpFilename(url.split('?')[0].split('/').pop() || '');
@@ -203,7 +213,7 @@
     const cleanName = sanitizeFilenamePart(decodeHttpFilename(filename));
     const ext = guessMediaExtension(url, mime);
     if (!cleanName) return ext ? `media.${ext}` : 'media';
-    if (/\.[a-z0-9]{2,5}$/i.test(cleanName)) return cleanName;
+    if ((ext && extOf(cleanName) === ext) || /\.[a-z0-9]{2,5}$/i.test(cleanName)) return cleanName;
     return ext ? `${cleanName}.${ext}` : cleanName;
   }
 

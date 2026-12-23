@@ -183,3 +183,12 @@ test('Lanzou ZIP hints replace opaque path names but not real server filenames',
     assert.equal(filenameFromLanzouUrl(bad), '', bad);
   }
 });
+
+test('download hints resolve opaque paths without overriding file extensions or accepting paths', () => {
+  const options = { download: true };
+  const url = 'https://cdn.example.com/id?filename=Petit+Planet_1.0.0_APKPure.xapk';
+  assert.equal(filenameFromUrl(url, options), 'Petit Planet_1.0.0_APKPure.xapk');
+  assert.equal(filenameFromUrl(url.replace('id?', 'id.zip?'), options), 'id.zip');
+  assert.equal(filenameFromUrl('https://cdn.example.com/id?file_name=..%2Fevil.exe', options), 'id');
+  assert.equal(ensureFilenameExtension('com.HoYoverse.Planet', 'https://d.apkpure.com/b/XAPK/com.HoYoverse.Planet?version=latest'), 'com.HoYoverse.Planet');
+});

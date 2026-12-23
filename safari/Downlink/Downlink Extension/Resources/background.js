@@ -1923,8 +1923,11 @@ async function captureBrowserDownloadItem(item = {}, reason = 'browser-download:
   }
 
   const reqHeaders = (fluxdown && url !== item.url ? finalRequestMeta?.headers : requestMeta.headers) || {};
+  const queryFilename = !urlPreferredFilename && isLowQualityFilename(browserFilename)
+    ? preferredUrlFilename(filenameFromUrl(url, { download: true }))
+    : '';
   const filename = resolveCapturedFilename(
-    lanzouFilename || headerPreferredFilename || urlPreferredFilename || browserFilename || markedPreferredFilename || classification.filename || headerFilename || urlFilename || '',
+    lanzouFilename || headerPreferredFilename || urlPreferredFilename || queryFilename || browserFilename || markedPreferredFilename || classification.filename || headerFilename || urlFilename || '',
     {
       sourceFilename,
       mime: marked?.mime || cachedResponse.contentType || item.mime || classification.mime || '',
@@ -1999,11 +2002,32 @@ async function queueOrSendCapturedDownload(taskInfo, {
   openPendingSurface = true,
   shouldReportFailure,
   retainOnFailure = false,
+  resolveMetadata,
 } = {}) {
   while (settingsSaved) await settingsSaved;
   if (shouldConfirmBeforeSend()) {
-    const key = await enqueuePendingDownload(taskInfo, { openSurface: openPendingSurface });
+    // Let the bridge return to the source page before its recovery timer
+    // fires. Only submission needs to wait for the filename, not the panel.
+    const pending = resolveMetadata
+      ? { ...taskInfo, filename: '', filenameResolving: true, autoDetectFilename: true }
+      : taskInfo;
+    const key = await enqueuePendingDownload(pending, { openSurface: openPendingSurface });
+    if (resolveMetadata) {
+      const item = pendingDownloads[key];
+      resolveMetadata().then((metadata) => {
+        if (!item || pendingDownloads[key] !== item) return;
+        Object.assign(item, metadata, { filenameResolving: false });
+        broadcastUpdate();
+      });
+    }
     return { ok: true, pending: true, key };
+  }
+  if (resolveMetadata) {
+    Object.assign(taskInfo, await resolveMetadata());
+    // A downloader switch during the lookup may require confirmation.
+    return queueOrSendCapturedDownload(taskInfo, {
+      openPopupOnFailure, openPendingSurface, shouldReportFailure, retainOnFailure,
+    });
   }
   const retainFailedCapture = retainOnFailure && config.downloaderType === 'fluxdown';
   const result = await sendTask(taskInfo, {}, {
@@ -2029,22 +2053,33 @@ async function resolveSafariDownloadMetadata(url, headers, referrer, { sourceFil
   const directLanzouFilename = filenameFromLanzouUrl(target.href, filename);
   const allowlisted = isFrameDownload || isSafariDownloadAllowlisted(target.href);
 
+  const fallback = allowlisted ? safariPathFilename(target.href) : urlFilename;
   if (!filename && (allowlisted
     || (!directLanzouFilename && !downloadFilename && (!urlFilename || isLowQualityFilename(urlFilename))))) {
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), allowlisted ? 2000 : 1000);
+    // Safari may take longer to reject a redirected fetch after abort().
+    let timeout;
+    const deadline = new Promise((_, reject) => {
+      timeout = setTimeout(() => {
+        controller.abort();
+        reject(new Error('Filename probe timed out'));
+      }, allowlisted ? 2000 : 1000);
+    });
     let method = 'HEAD';
+    const probe = { url: target.href, method, hint: '' };
+    if (allowlisted) activeFilenameProbes.add(probe);
     try {
       while (true) {
+        probe.method = method;
         const requestHeaders = headers.authorization ? { Authorization: headers.authorization } : {};
         if (method === 'GET') requestHeaders.Range = 'bytes=0-0';
-        const response = await fetch(target.href, {
+        const response = await Promise.race([deadline, fetch(target.href, {
           method,
           credentials: 'include',
           headers: requestHeaders,
           referrer: /^https?:\/\//i.test(referrer) ? referrer : '',
           signal: controller.signal,
-        });
+        })]);
         // Some servers ignore Range and return the whole file. Read only the
         // headers and cancel the body as soon as it becomes available.
         if (method === 'GET') response.body?.cancel().catch(() => {});
@@ -2053,12 +2088,13 @@ async function resolveSafariDownloadMetadata(url, headers, referrer, { sourceFil
         const responseFilename = filenameFromCD(disposition);
         const isHtml = /^(?:text\/html|application\/xhtml\+xml)(?:\s*;|$)/i.test(contentType.trim());
         const attachment = /^\s*attachment(?:\s*;|$)/i.test(disposition);
+        if (response.redirected && response.url) probe.hint = safariQueryFilename(response.url) || probe.hint;
         if (response.ok && (!isHtml || (attachment && responseFilename))) {
           contentDisposition = disposition || contentDisposition;
           mime = contentType || mime;
           filename = filenameFromLanzouUrl(response.url, responseFilename) ||
             filenameFromLanzouUrl(target.href, responseFilename) || responseFilename ||
-            preferredUrlFilename(filenameFromUrl(response.url));
+            probe.hint || (response.url && response.url !== target.href ? safariPathFilename(response.url) : '');
         }
         if (allowlisted) {
           writeProbeLog('Safari download filename probe response', {
@@ -2072,8 +2108,8 @@ async function resolveSafariDownloadMetadata(url, headers, referrer, { sourceFil
             filenameFound: Boolean(filename),
           });
         }
-        if (!allowlisted || method !== 'HEAD' || filename
-          || !(response.status === 405 || response.status === 501 || (response.ok && isHtml))) break;
+        if (!allowlisted || method !== 'HEAD' || filename || probe.hint
+          || !([403, 405, 501].includes(response.status) || (response.ok && (isHtml || !fallback)))) break;
         method = 'GET';
       }
     } catch {
@@ -2085,27 +2121,56 @@ async function resolveSafariDownloadMetadata(url, headers, referrer, { sourceFil
         });
       }
     } finally {
+      activeFilenameProbes.delete(probe);
       clearTimeout(timeout);
     }
+    filename ||= probe.hint;
   }
 
   filename = filenameFromLanzouUrl(target.href, filename) || filename;
-  if (!filename) {
-    for (const key of ['filename', 'file_name']) {
-      const hint = normalizeSourceFilename(target.searchParams.get(key) || '');
-      if (preferredUrlFilename(hint) && !isLowQualityFilename(hint)) {
-        filename = hint;
-        break;
-      }
-    }
-  }
-  filename ||= downloadFilename || resolveCapturedFilename(urlFilename, {
+  filename ||= safariQueryFilename(target.href);
+  filename ||= downloadFilename || resolveCapturedFilename(fallback, {
     sourceFilename: preferredUrlFilename(addExtensionFromCandidates(sourceFilename, { mime })),
     mime,
   });
   filename = filename.split(/[/\\]/).pop().trim();
   if (filename === '.' || filename === '..') filename = '';
   return { filename, contentDisposition, mime, autoDetectFilename: !filename };
+}
+
+// Observe only in-flight extension probes. Fetch may hide an intermediate
+// Location or reject after the CDN receives the redirected request.
+const activeFilenameProbes = new Set();
+
+function safariPathFilename(url) {
+  const name = preferredUrlFilename(filenameFromUrl(url));
+  // A version selector on a reverse-DNS identifier suggests a package route.
+  // Apply this only to inferred paths, never to explicit server filenames.
+  if (/^(?:com|org|net|io|dev|app|edu|gov)(?:\.[a-z_]\w*){2,}$/i.test(name)
+    && new URL(url).searchParams.has('version')) return '';
+  return name;
+}
+
+function safariQueryFilename(url) {
+  try {
+    const parsed = new URL(url);
+    if (!/^https?:$/.test(parsed.protocol)) return '';
+    for (const key of ['filename', 'file_name']) {
+      const value = decodeHttpFilename(parsed.searchParams.get(key) || '');
+      if (/[/\\\x00-\x1f]/.test(value)) continue;
+      const hint = normalizeSourceFilename(value);
+      if (preferredUrlFilename(hint) && !isLowQualityFilename(hint)) return hint;
+    }
+  } catch {}
+  return '';
+}
+
+function observeFilenameRedirect(details, redirectUrl) {
+  if (!redirectUrl || details.tabId >= 0) return;
+  for (const probe of activeFilenameProbes) {
+    if (probe.url !== details.url || probe.method !== details.method) continue;
+    probe.hint = safariQueryFilename(redirectUrl) || probe.hint;
+  }
 }
 
 function captureSafariUrlDirectly({
@@ -2124,7 +2189,9 @@ function captureSafariUrlDirectly({
   const captureKey = `${typeof tabId === 'number' ? tabId : -1}:${url}`;
   cleanExpired(safariUrlCaptureClaims);
   const existing = safariUrlCaptureClaims.get(captureKey);
-  if (existing?.promise) return existing.promise;
+  // A dismissed confirmation is no longer a live task. A new click must
+  // not return the previous pending key during the deduplication window.
+  if (existing?.promise && (!existing.pendingKey || pendingDownloads[existing.pendingKey])) return existing.promise;
 
   const promise = (async () => {
     await configReady;
@@ -2143,7 +2210,7 @@ function captureSafariUrlDirectly({
     if (!headers['user-agent'] && typeof navigator !== 'undefined' && navigator.userAgent) {
       headers['user-agent'] = navigator.userAgent;
     }
-    const urlFilename = filenameFromUrl(url);
+    const urlFilename = filenameFromUrl(url, { download: true });
     const redirectFilename = filenameFromSafariRedirectUrl(url);
     const cached = getCachedResponseHeaders(url);
     const serverFilename = cached.expiresAt > Date.now() ? filenameFromCD(cached.contentDisposition) : '';
@@ -2152,14 +2219,14 @@ function captureSafariUrlDirectly({
       sourceFilename,
       candidates: [redirectFilename, urlFilename],
     });
-    const metadata = isFrameDownload || isSafariDownloadAllowlisted(normalizeIntentUrl(url))
-      ? await resolveSafariDownloadMetadata(url, headers, referrer, { sourceFilename, isFrameDownload })
-      : {};
+    const resolveMetadata = isFrameDownload || isSafariDownloadAllowlisted(normalizeIntentUrl(url))
+      ? () => resolveSafariDownloadMetadata(url, headers, referrer, { sourceFilename, isFrameDownload })
+        .catch(() => ({ filename: '', autoDetectFilename: true }))
+      : undefined;
     const taskInfo = {
       key: `${Date.now()}_${Math.random().toString(36).slice(2)}`,
       url,
       filename,
-      ...metadata,
       headers,
       method: 'GET',
       origin: deriveOrigin(url, referrer || sourcePageUrl),
@@ -2182,6 +2249,7 @@ function captureSafariUrlDirectly({
       redirectFilename,
     });
     return queueOrSendCapturedDownload(taskInfo, {
+      resolveMetadata,
       openPopupOnFailure: false,
       openPendingSurface,
     });
@@ -2194,7 +2262,13 @@ function captureSafariUrlDirectly({
     return { ok: false, error: error?.message || String(error) };
   });
 
-  safariUrlCaptureClaims.set(captureKey, { promise, expiresAt: Date.now() + 30000 });
+  const claim = { promise, expiresAt: Date.now() + 30000 };
+  safariUrlCaptureClaims.set(captureKey, claim);
+  promise.then((result) => {
+    if (safariUrlCaptureClaims.get(captureKey) !== claim) return;
+    if (!result?.ok) safariUrlCaptureClaims.delete(captureKey);
+    else if (result.pending) claim.pendingKey = result.key;
+  });
   return promise;
 }
 
@@ -3387,6 +3461,9 @@ try {
 // Safari 的 webRequest 只能观察响应；返回 { cancel: true } 不会可靠地停止下载。
 // 响应头链路记录 302 目标，DNR 在目标请求发出前完成真正接管。
 async function handleSafariHeadersReceived(details) {
+    if (activeFilenameProbes.size && isRedirectStatus(details.statusCode)) {
+      observeFilenameRedirect(details, resolveRedirectUrl(details.url, getResponseHeaderValue(details.responseHeaders, 'location')));
+    }
     if (details.method === 'HEAD') return;
     await configReady;
     // media sniffing：fire-and-forget，不阻塞监听器返回值
@@ -3507,6 +3584,7 @@ async function handleSafariHeadersReceived(details) {
 try {
   chrome.webRequest.onBeforeRedirect?.addListener?.(
     (details) => {
+      observeFilenameRedirect(details, details.redirectUrl);
       if (details.method === 'HEAD') return;
       isSafariDnrBypassActive(details.tabId, details.redirectUrl || details.url).then((bypassed) => {
         if (!bypassed) navigateSafariRedirectToDnrBridge(details, details.redirectUrl, 'onBeforeRedirect');

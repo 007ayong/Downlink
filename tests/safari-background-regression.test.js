@@ -714,6 +714,56 @@ test('Safari resolves allowlisted filenames from headers and defers opaque names
   assert.equal(login.mime, '');
   assert.equal(login.autoDetectFilename, true);
 
+  const apk = 'https://d.apkpure.com/b/XAPK/com.HoYoverse.Planet?version=latest';
+  const finalUrl = 'https://data.winudf.com/XAPK/Y29tLkhvWW92ZXJzZS5QbGFuZXRfMjAyMF9kZTYxMjdlNQ?filename=Petit+Planet_1.0.0_APKPure.xapk&full_size=573513779';
+  const apkMethods = [];
+  context.fetch = async (_, options) => {
+    apkMethods.push(options.method);
+    throw new Error('offline');
+  };
+  assert.equal((await resolve(apk)).filename, 'com.HoYoverse.Planet');
+  assert.deepEqual(apkMethods, []);
+  context.config.safariDownloadAllowlist += ', d.apkpure.com/b/';
+  const offline = await resolve(apk);
+  assert.equal(offline.filename, '');
+  assert.equal(offline.autoDetectFilename, true);
+  assert.deepEqual(apkMethods, ['HEAD']);
+  const headers = new Headers({ 'content-type': 'application/octet-stream' });
+  context.fetch = async (_, options) => {
+    apkMethods.push(options.method);
+    return { ok: true, redirected: true, url: finalUrl, headers };
+  };
+  assert.equal((await resolve(apk)).filename, 'Petit Planet_1.0.0_APKPure.xapk');
+  assert.deepEqual(apkMethods, ['HEAD', 'HEAD']);
+  headers.set('content-disposition', 'attachment; filename=server.xapk');
+  assert.equal((await resolve(apk)).filename, 'server.xapk');
+
+  const methods = [];
+  context.fetch = async (_, options) => {
+    methods.push(options.method);
+    if (options.method === 'HEAD') return new Response(null, { status: 403 });
+    return { ok: false, status: 403, redirected: true, url: finalUrl, headers: new Headers() };
+  };
+  assert.equal((await resolve(apk)).filename, 'Petit Planet_1.0.0_APKPure.xapk');
+  assert.deepEqual(methods, ['HEAD', 'GET']);
+
+  context.fetch = async (target, options) => {
+    context.observeFilenameRedirect({ url: target, tabId: -1, method: options.method }, finalUrl);
+    throw new Error('CDN unavailable');
+  };
+  assert.equal((await resolve(apk)).filename, 'Petit Planet_1.0.0_APKPure.xapk');
+  context.fetch = async () => new Response(null, { status: 403 });
+  context.config.safariDownloadAllowlist += ', cdn.example.com/download/';
+  for (const extensions of ['zip,rar,exe', 'pdf,planet', '*', '']) {
+    context.config.captureExtensions = extensions;
+    assert.equal((await resolve(apk)).autoDetectFilename, true);
+    for (const name of ['report.pdf', 'release.tar.gz', 'dataset.parquet', 'backup.7z.001']) {
+      const result = await resolve('https://cdn.example.com/download/' + name);
+      assert.equal(result.filename, name);
+      assert.equal(result.autoDetectFilename, false);
+    }
+  }
+
   context.fetch = async () => new Response(null, {
     headers: { 'content-type': 'text/html', 'content-disposition': 'attachment; filename=report.html' },
   });
@@ -1662,4 +1712,60 @@ test('Safari serializes capture and menu clicks with switches and reports the co
     await click({ menuItemId, selectionText });
   }
   assert.deepEqual(sent, [['gopeed', file], ['gopeed', magnet]]);
+});
+
+test('Safari bridge returns a live confirmation before a stalled 302 probe and supports retry after dismissal', async () => {
+  const source = readSafariBackground();
+  const url = 'https://d.apkpure.com/b/XAPK/com.HoYoverse.Planet?version=latest';
+  const pendingDownloads = {};
+  const timers = new Map();
+  const opened = [];
+  let probes = 0;
+  const context = {
+    ...require('../filename-logic.js'),
+    URL, AbortController, pendingDownloads, configReady: Promise.resolve(), settingsSaved: null,
+    config: { autoCapture: true, safariDownloadAllowlist: 'd.apkpure.com/b/' },
+    ConfigDefaults: require('../lib/config-defaults.js'),
+    safariUrlCaptureClaims: new Map(), requestHeadersCache: new Map(), responseHeadersCache: new Map(),
+    cleanExpired() {}, writeProbeLog() {}, broadcastUpdate() {},
+    isSafariDnrBypassActive: async () => false, isDownloadInterceptionBlockedForSource: () => false,
+    getCookieHeaderForUrl: async () => '', deriveOrigin: () => '', normalizeIntentUrl: value => value,
+    filenameFromSafariRedirectUrl: () => '', shouldConfirmBeforeSend: () => true,
+    openTaskSurfaceForTask: async item => opened.push(item.key),
+    setTimeout(fn, ms) { timers.set(fn, ms); return fn; },
+    clearTimeout(fn) { timers.delete(fn); },
+    fetch(target, options) {
+      probes++;
+      context.observeFilenameRedirect({ url: target, tabId: -1, method: options.method },
+        'https://data.winudf.com/XAPK/id?filename=Petit+Planet.xapk');
+      return new Promise(() => {});
+    },
+  };
+  const section = (start, end) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
+  vm.runInNewContext(section('let appSafariRules;', 'function filenameFromSafariRedirectUrl')
+    + section('function normalizeSourceFilename', 'function rememberDownloadClickIntent')
+    + section('function scheduleSafariBridgePendingSurface', 'function scheduleSafariBridgeRecovery')
+    + section('async function enqueuePendingDownload', 'function getResponseHeaderValue')
+    + section('async function queueOrSendCapturedDownload', 'function createResponseCaptureGate'), context);
+  const click = () => context.captureSafariUrlDirectly({ url, tabId: 3, openPendingSurface: false });
+  const fire = async ms => {
+    for (const [fn, delay] of [...timers]) if (delay === ms) { timers.delete(fn); fn(); }
+    await new Promise(resolve => setImmediate(resolve));
+  };
+  const result = await click();
+  assert.equal(result.pending, true);
+  const first = pendingDownloads[result.key];
+  assert.equal(first.filenameResolving, true);
+  context.scheduleSafariBridgePendingSurface(result.key);
+  await fire(300);
+  assert.deepEqual(opened, [result.key]);
+  assert.equal((await click()).key, result.key);
+  assert.equal(probes, 1);
+  delete pendingDownloads[result.key];
+  const retry = await click();
+  assert.notEqual(retry.key, result.key);
+  await fire(2000);
+  assert.equal(pendingDownloads[result.key], undefined);
+  assert.equal(pendingDownloads[retry.key].filenameResolving, false);
+  assert.equal(pendingDownloads[retry.key].filename, 'Petit Planet.xapk');
 });

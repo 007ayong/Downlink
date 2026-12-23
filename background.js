@@ -1312,8 +1312,11 @@ async function captureBrowserDownloadItem(item = {}, reason = 'browser-download:
   }
 
   const reqHeaders = (fluxdown && url !== item.url ? finalRequestMeta?.headers : requestMeta.headers) || {};
+  const queryFilename = !urlPreferredFilename && isLowQualityFilename(browserFilename)
+    ? preferredUrlFilename(filenameFromUrl(url, { download: true }))
+    : '';
   const filename = resolveCapturedFilename(
-    lanzouFilename || headerPreferredFilename || urlPreferredFilename || browserFilename || markedPreferredFilename || classification.filename || headerFilename || urlFilename || '',
+    lanzouFilename || headerPreferredFilename || urlPreferredFilename || queryFilename || browserFilename || markedPreferredFilename || classification.filename || headerFilename || urlFilename || '',
     {
       sourceFilename,
       mime: marked?.mime || cachedResponse.contentType || item.mime || classification.mime || '',

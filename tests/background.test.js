@@ -8667,3 +8667,40 @@ test('context menu forwards selected URLs intact to FluxDown and ignores unrelat
   assert.deepEqual(tasks.map(task => task.url), [file, magnet, file]);
   assert.equal(tasks[1].filename, undefined);
 });
+
+test('filename hints only name downloads after an independent capture decision', () => {
+  const { classifyDownloadCandidate } = loadBackgroundRuntime().BackgroundShared;
+  const config = { captureExtensions: 'zip', captureMime: true };
+  for (const query of ['filename=release.zip&mode=view', 'filename=release.zip', 'id=1&file_name=release.zip']) {
+    const url = 'https://example.org/preview?' + query;
+    for (const mime of ['application/json', 'application/octet-stream']) {
+      const result = classifyDownloadCandidate(config, { url, mime });
+      assert.equal(result.shouldCapture, false, url);
+      assert.equal(result.byExt, false);
+      assert.equal(result.byMime, false);
+    }
+    const attachment = classifyDownloadCandidate(config, { url, contentDisposition: 'attachment' });
+    assert.equal(attachment.reason, 'content-disposition');
+    assert.equal(attachment.filename, 'release.zip');
+    assert.equal(attachment.byExt, false);
+  }
+});
+
+test('browser capture prefers a reliable browser filename and falls back to query hints for placeholders', async () => {
+  for (const firefox of [false, true]) {
+    for (const [filename, expected] of [['Downlink_1.3.20.zip', 'Downlink_1.3.20.zip'], ['download.zip', 'release.zip'], ['manual.pdf', null]]) {
+      const background = loadBackgroundRuntime({
+        __firefoxRuntime: firefox, downloaderType: 'aria2', autoCapture: true,
+        aria2Silent: false, captureExtensions: 'zip', captureMime: false,
+      });
+      const url = 'https://example.org/preview?filename=release.zip';
+      await invokeDownloadCreated(background, {
+        id: 88, url, finalUrl: url, filename: '/Downloads/' + filename,
+        mime: 'application/octet-stream', state: 'in_progress', totalBytes: 1024,
+      });
+      const state = await invokeBackgroundMessage(background, { type: 'GET_STATE' });
+      const pending = Object.values(state.pending || {});
+      assert.deepEqual(pending.map(task => task.filename), expected ? [expected] : []);
+    }
+  }
+});
