@@ -3,7 +3,8 @@
   "rules": [
     "download.winapps.cc/download/",
     "github.com/*/*/releases/download/*/*",
-    "github.com/*/*/releases/latest/download/*"
+    "github.com/*/*/releases/latest/download/*",
+    "pc-packaging.tapimg.cn/"
   ],
   "iframeRules": [
     "*.weiyun.com/ftn_handler/"
