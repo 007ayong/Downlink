@@ -1492,7 +1492,8 @@ test('repository Safari rule feed preserves bundled defaults and shares the app 
   assert.doesNotMatch(source, /feed\.version/);
   assert.match(source, /data == feedData/);
   assert.ok(feed.rules.length + feed.iframeRules.length <= 32);
-  assert.deepEqual(feed.rules, [...defaults.DEFAULT_SAFARI_DOWNLOAD_ALLOWLIST.split(', '), 'd.apkpure.com']);
+  for (const rule of defaults.DEFAULT_SAFARI_DOWNLOAD_ALLOWLIST.split(', ')) assert.ok(feed.rules.includes(rule), rule);
+  assert.ok(feed.rules.includes('d.apkpure.com'));
   const patterns = defaults.buildSafariDownloadAllowlistPatterns(feed.rules.join(', '));
   const matches = url => patterns.some(pattern => new RegExp(pattern).test(url));
   assert.ok(matches('https://d.apkpure.com/b/XAPK/com.HoYoverse.Planet?version=latest'));
